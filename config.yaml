@@ -1,0 +1,4 @@
+data_source: ["D1D_PROD_XEUS", "F21_PROD_XEUS"]
+output_path: "SDHMT die level data.csv"
+output_format: "csv"
+sql_file: "query.sql"

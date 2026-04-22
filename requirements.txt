@@ -1,0 +1,7 @@
+pocketflow @ git+https://github.com/the-pocket/PocketFlow.git
+PyYAML
+pandas
+PyUber @ git+https://github.com/intel-innersource/applications.manufacturing.intel.yield.pyuber
+matplotlib
+python-pptx
+openpyxl

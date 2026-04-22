@@ -1,0 +1,11 @@
+# Configuration for Data Processing and Analysis
+# Currently supports pivot table generation.
+
+analysis_type: pivot_table
+
+pivot_table_settings:
+  index: ["LOT", "WAFER_SCRIBE"]       # Rows in the pivot table
+  columns: ["INTERFACE_BIN"]           # Columns in the pivot table
+  values: "PROGRAM_NAME"               # Values to aggregate
+  aggfunc: "count"                     # Aggregation function (count, sum, mean, etc.)
+  fill_value: 0                        # Value to replace missing data with

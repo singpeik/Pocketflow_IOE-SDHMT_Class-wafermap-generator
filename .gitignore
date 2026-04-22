@@ -1,0 +1,103 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.class
+*.so
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# --- Virtual Environments ---
+venv/
+env/
+ENV/
+.venv/
+.env
+
+# --- Environment Variables & Secrets (CRITICAL) ---
+.env.*
+!.env.example
+*.key
+*.pem
+*.crt
+*.p12
+*.pfx
+secrets.*
+api_key.txt
+password.txt
+
+# --- OS Generated ---
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# --- IDEs ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# --- Data Files & Artifacts (Explicitly Ignore) ---
+*.csv
+*.tsv
+*.xls
+*.xlsx
+*.xlsm
+*.xlsb
+*.xml
+*.sqlite
+*.db
+*.sql
+*.parquet
+*.pkl
+*.pickle
+*.dat
+*.pptx
+*.pdf
+temp/
+tmp/
+output.csv
+test*.pptx
+
+# --- Force Keep (Whitelist important files) ---
+!config.yaml
+!data_process_details.yaml
+!query.sql
+!README.md
+!requirements.txt
+
+# --- Sensitive Libraries ---
+domain-knowledge/wafer-map/all_product_maps.json
+
+# --- Image Files ---
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.tiff
+*.bmp
+*.svg
+
+
+# --- Other Data & Secrets ---
+*.log
+credentials.json
+secret.txt
+*.json.bak
+
