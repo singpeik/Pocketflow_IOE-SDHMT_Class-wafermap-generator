@@ -27,6 +27,16 @@ env/
 ENV/
 .venv/
 .env
+.envrc
+.direnv/
+.python-version
+.tox/
+.nox/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+pip-wheel-metadata/
 
 # --- Environment Variables & Secrets (CRITICAL) ---
 .env.*
@@ -39,6 +49,19 @@ ENV/
 secrets.*
 api_key.txt
 password.txt
+*.secrets
+*.secret
+*.token
+*.credentials
+*.credential
+*secret*
+*token*
+*apikey*
+*api-key*
+*password*
+*passwd*
+*credential*
+*private*
 
 # --- OS Generated ---
 .DS_Store
@@ -55,23 +78,51 @@ Desktop.ini
 
 # --- Data Files & Artifacts (Explicitly Ignore) ---
 *.csv
+*.csv.gz
+*.csv.zip
 *.tsv
+*.tab
+*.txt.gz
+*.jsonl
+*.ndjson
 *.xls
 *.xlsx
 *.xlsm
 *.xlsb
+*.ods
+*.fods
 *.xml
 *.sqlite
 *.db
+*.db3
+*.sqlite3
 *.sql
 *.parquet
+*.feather
+*.arrow
+*.orc
 *.pkl
 *.pickle
 *.dat
+*.sav
+*.dta
+*.mat
+*.h5
+*.hdf5
+*.npy
+*.npz
 *.pptx
+*.ppt
 *.pdf
+*.doc
+*.docx
+*.rtf
+*.msg
+*.eml
 temp/
 tmp/
+.tmp/
+.cache/
 output.csv
 test*.pptx
 
@@ -81,9 +132,17 @@ test*.pptx
 !query.sql
 !README.md
 !requirements.txt
+!docs/**
+!domain-knowledge/background-information.md
+!domain-knowledge/output request.md
+!domain-knowledge/AQUA-fetch-guide.md
 
 # --- Sensitive Libraries ---
+domain-knowledge/wafer-map/**
 domain-knowledge/wafer-map/all_product_maps.json
+validation/
+outputs/
+.tmp_sbft_midas/
 
 # --- Image Files ---
 *.png
@@ -91,8 +150,38 @@ domain-knowledge/wafer-map/all_product_maps.json
 *.jpeg
 *.gif
 *.tiff
+*.tif
 *.bmp
 *.svg
+*.webp
+*.ico
+*.heic
+*.heif
+*.raw
+*.psd
+
+# --- Audio / Video Files ---
+*.mp3
+*.wav
+*.flac
+*.aac
+*.m4a
+*.ogg
+*.mp4
+*.mov
+*.avi
+*.wmv
+*.mkv
+*.webm
+
+# --- Archives / Bundles ---
+*.zip
+*.7z
+*.rar
+*.tar
+*.gz
+*.bz2
+*.xz
 
 
 # --- Other Data & Secrets ---
@@ -100,4 +189,7 @@ domain-knowledge/wafer-map/all_product_maps.json
 credentials.json
 secret.txt
 *.json.bak
+*.tmp
+*.bak
+*.orig
 

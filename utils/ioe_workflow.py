@@ -1,0 +1,657 @@
+import json
+import re
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+from openpyxl import load_workbook
+
+from utils.file_io import read_yaml_config
+from utils.pyuber_client import execute_query
+from utils.data_wrangling import wrangle_results
+
+DEFAULT_IOE_WAFER_MAP_SOURCE = Path(
+    r"C:\Users\xiangy1\OneDrive - Intel Corporation\Desktop\.code\IOE MRB\IOE wafer map file.xlsx"
+)
+
+
+RUN_DATE_STAMP = date.today().strftime("%Y%m%d")
+
+
+def add_date_stamp_to_path(path_like):
+    path = Path(path_like)
+    suffix = path.suffix
+    stem = path.stem
+    if re.search(r"_\d{8}$", stem):
+        return path
+    return path.with_name(f"{stem}_{RUN_DATE_STAMP}{suffix}")
+
+
+DEFAULT_IOE_WAFER_MAP_OUTPUT = Path("domain-knowledge/wafer-map/ioe_wafer_map.json")
+DEFAULT_ALL_PRODUCT_MAPS_OUTPUT = Path("domain-knowledge/wafer-map/all_product_maps.json")
+DEFAULT_OUTPUT_DIR = Path("outputs")
+DEFAULT_FINAL_WORKBOOK = add_date_stamp_to_path("Final.xlsx")
+DEFAULT_VID_OUTPUT = Path("VID.csv")
+DEFAULT_WLA_SDHMT_OUTPUT = Path("WLA lots SDHMT.xlsx")
+CATTS_CLEANED_SHEET = "CATTS-cleaned"
+VID_SHEET = "VID"
+WLA_LOTS_SHEET = "WLA lots"
+WLA_SDHMT_SHEET = "WLA lots SDHMT"
+AQUA_CLASS_SHEET = "AQUA class_7820"
+CATTS_REQUIRED_COLUMNS = [
+    "FAB_LOT",
+    "FAB_WAFER",
+    "X_LOCATION",
+    "Y_LOCATION",
+    "VISUAL_ID",
+    "INTEL_DIE_INDEX",
+    "SS_ID",
+    "LOT_AT_1204",
+    "LOT_AT_216365",
+    "LOT_AT_852060",
+]
+WLA_REQUIRED_COLUMNS = [
+    "LOT",
+    "OPERATION",
+    "DEVREVSTEP",
+    "TEST_END_DATE",
+    "SESSION_LATEST_FLAG",
+    "DEVICE_LATEST_FLAG",
+    "PROGRAM_NAME",
+    "WAFER_ID",
+    "SORT_LOT",
+    "WAFER_SCRIBE",
+    "SORT_WAFER_ID",
+    "SORT_X",
+    "SORT_Y",
+    "INTERFACE_BIN",
+    "FUNCTIONAL_BIN",
+    "WLA die index",
+]
+SHORT_WID_FIELDS = ["FAB_WAFER", "WAFER_ID", "SORT_WAFER_ID"]
+LONG_WAFER_ID_FIELDS = ["WAFER_SCRIBE"]
+
+
+def normalize_lot7_wid3(user_input):
+    raw_value = str(user_input or "").strip().upper()
+    if not raw_value:
+        raise ValueError("IOE Lot7_WID3 is required.")
+
+    match = re.match(r"^([A-Z0-9]{7,8})[_\-\s]?([0-9]{1,3})$", raw_value)
+    if not match:
+        raise ValueError(
+            "Expected IOE wafer input in the format LOT7_WID3 or LOT8_WID3, "
+            "for example C442Y19_243 or C525Y9K0_102."
+        )
+
+    lot_token = match.group(1)
+    lot7 = lot_token[:7]
+    wid3 = match.group(2).zfill(3)
+    return {"lot7": lot7, "wid3": wid3, "lot7_wid3": f"{lot7}_{wid3}"}
+
+
+def normalize_lot7_wid3_list(user_input):
+    raw_value = str(user_input or "").strip().upper()
+    if not raw_value:
+        raise ValueError("At least one IOE Lot7_WID3 is required.")
+
+    tokens = [token for token in re.split(r"[\s,;]+", raw_value) if token]
+    normalized_items = [normalize_lot7_wid3(token) for token in tokens]
+    deduped_items = list({item["lot7_wid3"]: item for item in normalized_items}.values())
+    return {
+        "lot7_wid3_values": [item["lot7_wid3"] for item in deduped_items],
+        "selected_wafers": deduped_items,
+        "wafer_count": len(deduped_items),
+        "lot7_wid3": deduped_items[0]["lot7_wid3"],
+    }
+
+
+def _normalize_column_name(name):
+    cleaned = str(name or "").strip().upper()
+    return re.sub(r"[^A-Z0-9]+", "_", cleaned).strip("_")
+
+
+def _find_column(df, candidates, fallback_index=None):
+    normalized_lookup = {_normalize_column_name(col): col for col in df.columns}
+    for candidate in candidates:
+        column = normalized_lookup.get(_normalize_column_name(candidate))
+        if column is not None:
+            return column
+
+    if fallback_index is not None and fallback_index < len(df.columns):
+        return df.columns[fallback_index]
+
+    raise KeyError(f"Unable to find required column from candidates: {candidates}")
+
+
+def _coerce_wid3(value):
+    if pd.isna(value):
+        return None
+
+    numeric_value = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+    if pd.notna(numeric_value):
+        if float(numeric_value).is_integer():
+            return str(int(numeric_value)).zfill(3)
+
+    raw_value = str(value).strip()
+    if not raw_value:
+        return None
+
+    digits = re.findall(r"\d+", raw_value)
+    if not digits:
+        return raw_value.upper()
+
+    joined = "".join(digits)
+    if len(joined) >= 3:
+        return joined[-3:].zfill(3)
+    return joined.zfill(3)
+
+
+def _normalize_short_wid(value, field_name):
+    normalized = _coerce_wid3(value)
+    if normalized is None:
+        return None
+
+    if not re.fullmatch(r"\d{3}", str(normalized)):
+        raise ValueError(
+            f"{field_name} must normalize to a 3-digit WID, but received value: {value!r}"
+        )
+    return str(normalized)
+
+
+def _normalize_short_wid_series(series, field_name):
+    normalized = series.apply(lambda value: _normalize_short_wid(value, field_name) if pd.notna(value) else None)
+    invalid_mask = series.notna() & normalized.isna()
+    if invalid_mask.any():
+        sample_values = series[invalid_mask].astype(str).head(5).tolist()
+        raise ValueError(
+            f"{field_name} contains values that cannot be normalized to a 3-digit WID: {sample_values}"
+        )
+    return normalized
+
+
+def _validate_long_wafer_id_series(series, field_name):
+    non_null = series.dropna().astype(str).str.strip()
+    invalid = non_null[non_null.str.len() != 12]
+    if not invalid.empty:
+        sample_values = invalid.head(5).tolist()
+        raise ValueError(
+            f"{field_name} must remain a 12-character long wafer ID. Invalid values: {sample_values}"
+        )
+
+
+def _ensure_parent_dir(path):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+
+
+def _replace_excel_sheet(workbook_path, sheet_name, df):
+    workbook = Path(workbook_path)
+    _ensure_parent_dir(workbook)
+    if workbook.exists():
+        with pd.ExcelWriter(workbook, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
+            df.to_excel(writer, sheet_name=sheet_name, index=False)
+    else:
+        with pd.ExcelWriter(workbook, engine="openpyxl") as writer:
+            df.to_excel(writer, sheet_name=sheet_name, index=False)
+
+
+def _apply_short_wid_excel_format(workbook_path, sheet_name, short_wid_columns):
+    workbook = load_workbook(workbook_path)
+    if sheet_name not in workbook.sheetnames:
+        workbook.save(workbook_path)
+        return
+
+    sheet = workbook[sheet_name]
+    header_map = {cell.value: cell.column for cell in sheet[1] if cell.value}
+
+    for column_name in short_wid_columns:
+        column_index = header_map.get(column_name)
+        if column_index is None:
+            continue
+
+        for row in range(2, sheet.max_row + 1):
+            cell = sheet.cell(row=row, column=column_index)
+            if cell.value in (None, ""):
+                continue
+
+            normalized = _normalize_short_wid(cell.value, column_name)
+            cell.value = normalized
+            cell.number_format = "@"
+
+    workbook.save(workbook_path)
+
+
+def _normalize_wla_lot7_pattern(value):
+    if pd.isna(value):
+        return None
+
+    raw_value = str(value).strip().upper()
+    if not raw_value.startswith("W"):
+        return None
+
+    return f"{raw_value[:7]}%"
+
+
+def _build_filter_condition(lot_patterns, product="%8P%", days=600):
+    processed_lots = []
+    for lot in lot_patterns:
+        normalized = str(lot or "").strip().upper()
+        if not normalized:
+            continue
+        if "%" in normalized:
+            processed_lots.append(f"v0.lot LIKE '{normalized}'")
+        else:
+            processed_lots.append(f"v0.lot LIKE '{normalized}%'")
+
+    lot_condition = "(" + " OR ".join(processed_lots) + ")" if processed_lots else "1=1"
+
+    if "%" in product:
+        product_condition = f"v0.devrevstep LIKE '{product}'"
+    else:
+        product_condition = f"v0.devrevstep = '{product}'"
+
+    return (
+        f"{lot_condition} AND {product_condition} "
+        f"AND v0.test_end_date_time >= TRUNC(SYSDATE) - {int(days)}"
+    )
+
+
+def _load_query_with_filters(query_path, lot_patterns, product="%8P%", days=600):
+    query_text = Path(query_path).read_text(encoding="utf-8")
+    filter_condition = _build_filter_condition(lot_patterns, product=product, days=days)
+    if "{FILTER_CONDITION}" not in query_text:
+        raise ValueError("query.sql must contain the {FILTER_CONDITION} placeholder.")
+    return query_text.replace("{FILTER_CONDITION}", filter_condition), filter_condition
+
+
+def _compose_wla_die_index(wafer_scribe, sort_x, sort_y):
+    if pd.isna(wafer_scribe) or pd.isna(sort_x) or pd.isna(sort_y):
+        return None
+
+    x_value = int(pd.to_numeric(sort_x, errors="coerce"))
+    y_value = int(pd.to_numeric(sort_y, errors="coerce"))
+    return f"{str(wafer_scribe).strip()}_{x_value}_{y_value}"
+
+
+def _align_columns(df, ordered_columns):
+    aligned = pd.DataFrame()
+    for column in ordered_columns:
+        aligned[column] = df[column] if column in df.columns else pd.Series([None] * len(df))
+    return aligned
+
+
+def build_ioe_wafer_map(source_path=None, output_path=None, all_maps_path=None):
+    source = Path(source_path or DEFAULT_IOE_WAFER_MAP_SOURCE)
+    target = Path(output_path or DEFAULT_IOE_WAFER_MAP_OUTPUT)
+    all_maps_target = Path(all_maps_path or DEFAULT_ALL_PRODUCT_MAPS_OUTPUT)
+
+    if not source.exists():
+        raise FileNotFoundError(f"IOE wafer map source file not found: {source}")
+
+    df = pd.read_excel(source)
+
+    wafer_col = _find_column(df, ["FAB_WAFER", "WAFER", "WAFER_ID"], fallback_index=1)
+    x_col = _find_column(df, ["X_LOCATION", "X", "DIE_X"], fallback_index=2)
+    y_col = _find_column(df, ["Y_LOCATION", "Y", "DIE_Y"], fallback_index=3)
+
+    working = df[[wafer_col, x_col, y_col]].copy()
+    working.columns = ["FAB_WAFER", "X_LOCATION", "Y_LOCATION"]
+    working["X_LOCATION"] = pd.to_numeric(working["X_LOCATION"], errors="coerce")
+    working["Y_LOCATION"] = pd.to_numeric(working["Y_LOCATION"], errors="coerce")
+    working = working.dropna(subset=["X_LOCATION", "Y_LOCATION"])
+    working["X_LOCATION"] = working["X_LOCATION"].astype(int)
+    working["Y_LOCATION"] = working["Y_LOCATION"].astype(int)
+
+    active_dies = sorted(
+        {(int(row.X_LOCATION), int(row.Y_LOCATION)) for row in working.itertuples()},
+        key=lambda item: (item[1], item[0]),
+    )
+
+    payload = {
+        "map_name": "IOE",
+        "source_file": str(source),
+        "wafer_count": int(working["FAB_WAFER"].nunique()),
+        "active_die_count": len(active_dies),
+        "active_dies": [[x, y] for x, y in active_dies],
+    }
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    if all_maps_target.exists():
+        maps_payload = json.loads(all_maps_target.read_text(encoding="utf-8"))
+    else:
+        all_maps_target.parent.mkdir(parents=True, exist_ok=True)
+        maps_payload = {}
+
+    maps_payload["IOE"] = {"active_dies": payload["active_dies"]}
+    all_maps_target.write_text(json.dumps(maps_payload, indent=2), encoding="utf-8")
+
+    return payload
+
+
+def collect_ioe_user_inputs(initial_dir=None):
+    try:
+        import tkinter as tk
+        from tkinter import filedialog, messagebox
+    except ImportError as exc:
+        raise RuntimeError("Tkinter is required for the IOE workflow UI.") from exc
+
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+
+    dialog = tk.Toplevel(root)
+    dialog.title("IOE Wafer Selection")
+    dialog.attributes("-topmost", True)
+    dialog.geometry("520x340+200+200")
+
+    selection = {"value": None}
+
+    instruction = tk.Label(
+        dialog,
+        text=(
+            "Please input the IOE wafer list that you want for analysis.\n\n"
+            "Acceptable input methods:\n"
+            "1. Single Lot7_WID3: C442Y19_017\n"
+            "2. Single Lot8_WID3: C525Y9K0_102 -> auto-convert to C525Y9K_102\n"
+            "3. Multi-wafer paste from Excel column: one wafer per line\n"
+            "4. Multi-wafer paste separated by tab, space, comma, or semicolon\n\n"
+            "Accepted examples:\n"
+            "C442Y19_017\n"
+            "C525Y9K0_102\n"
+            "C442Y19_017\nC442Y19_018"
+        ),
+        justify="left",
+        anchor="w",
+    )
+    instruction.pack(fill="x", padx=12, pady=(12, 6))
+
+    input_box = tk.Text(dialog, height=12, width=50, wrap="word")
+    input_box.pack(fill="both", expand=True, padx=12, pady=6)
+    input_box.focus_set()
+
+    button_frame = tk.Frame(dialog)
+    button_frame.pack(fill="x", padx=12, pady=(0, 12))
+
+    def submit_selection():
+        selection["value"] = input_box.get("1.0", tk.END).strip()
+        dialog.destroy()
+
+    def cancel_selection():
+        selection["value"] = None
+        dialog.destroy()
+
+    tk.Button(button_frame, text="OK", width=12, command=submit_selection).pack(side="right", padx=(6, 0))
+    tk.Button(button_frame, text="Cancel", width=12, command=cancel_selection).pack(side="right")
+
+    dialog.protocol("WM_DELETE_WINDOW", cancel_selection)
+    root.wait_window(dialog)
+
+    lot7_wid3_input = selection["value"]
+    if lot7_wid3_input is None:
+        root.destroy()
+        raise RuntimeError("User cancelled IOE Lot7_WID3 input.")
+
+    normalized = normalize_lot7_wid3_list(lot7_wid3_input)
+
+    messagebox.showinfo(
+        "CATTS Raw Report",
+        "Go to CATTS-->Query-->lot to unit integration-->make sure input ACW 2 operaitons-->download raw excel report-->upload into App",
+        parent=root,
+    )
+
+    raw_report_path = filedialog.askopenfilename(
+        parent=root,
+        title="Select the CATTS raw excel report",
+        initialdir=str(initial_dir) if initial_dir else None,
+        filetypes=[("Excel files", "*.xlsx *.xls")],
+    )
+    if not raw_report_path:
+        root.destroy()
+        raise RuntimeError("User cancelled CATTS raw report selection.")
+
+    root.destroy()
+    normalized["raw_report_path"] = raw_report_path
+    return normalized
+
+
+def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=None, lot7_wid3_values=None, final_workbook_path=None):
+    raw_path = Path(raw_report_path)
+    if not raw_path.exists():
+        raise FileNotFoundError(f"CATTS raw report not found: {raw_path}")
+
+    if lot7_wid3_values:
+        selected_tokens = [normalize_lot7_wid3(item)["lot7_wid3"] for item in lot7_wid3_values]
+    elif lot7 is not None and wid3 is not None:
+        selected_tokens = [f"{str(lot7).upper()}_{str(wid3).zfill(3)}"]
+    else:
+        raise ValueError("At least one Lot7_WID3 selection is required for CATTS filtering.")
+
+    df = pd.read_excel(raw_path)
+    required_input_columns = ["FAB_LOT", "FAB_WAFER", "VISUAL_ID", "INTEL_DIE_INDEX"]
+    missing_input_columns = [column for column in required_input_columns if column not in df.columns]
+    if missing_input_columns:
+        raise ValueError(
+            "CATTS raw report is missing required columns: " + ", ".join(missing_input_columns)
+        )
+
+    fab_lot_col = df.columns[0]
+    fab_wafer_col = df.columns[1]
+    visual_id_col = df.columns[4]
+
+    canonical_df = df.copy()
+    canonical_df["LOT7"] = canonical_df[fab_lot_col].astype(str).str.strip().str.upper().str[:7]
+    canonical_df["WID3"] = _normalize_short_wid_series(canonical_df[fab_wafer_col], "FAB_WAFER")
+    canonical_df["Lot7_WID3"] = canonical_df["LOT7"] + "_" + canonical_df["WID3"].fillna("")
+
+    filtered_df = canonical_df[canonical_df["Lot7_WID3"].isin(selected_tokens)].copy()
+
+    filtered_df["IS_FAKE_VID"] = filtered_df[visual_id_col].astype(str).str.contains("_", regex=False, na=False)
+    filtered_df["IS_TRUE_VID"] = ~filtered_df["IS_FAKE_VID"] & filtered_df[visual_id_col].notna()
+
+    lot_columns = [column for column in ["LOT_AT_216365", "LOT_AT_852060"] if column in canonical_df.columns]
+    wla_lots = sorted(
+        {
+            str(value).strip().upper()
+            for column in lot_columns
+            for value in filtered_df[column].dropna().tolist()
+            if str(value).strip().upper().startswith("W")
+        }
+    )
+    wla_lot_patterns = sorted(filter(None, {_normalize_wla_lot7_pattern(value) for value in wla_lots}))
+
+    filtered_df["FAB_WAFER"] = _normalize_short_wid_series(filtered_df[fab_wafer_col], "FAB_WAFER")
+    cleaned_df = _align_columns(filtered_df, CATTS_REQUIRED_COLUMNS)
+
+    final_workbook_path = add_date_stamp_to_path(final_workbook_path or DEFAULT_FINAL_WORKBOOK)
+    true_vid_df = (
+        filtered_df.loc[filtered_df["IS_TRUE_VID"], [visual_id_col]]
+        .rename(columns={visual_id_col: "VISUAL_ID"})
+        .dropna()
+        .drop_duplicates()
+        .sort_values("VISUAL_ID")
+        .reset_index(drop=True)
+    )
+    lot_patterns_df = pd.DataFrame({"WLA_LOT7_PATTERN": wla_lot_patterns})
+
+    output_base = Path(output_dir or DEFAULT_OUTPUT_DIR)
+    output_base.mkdir(parents=True, exist_ok=True)
+
+    safe_token = selected_tokens[0] if len(selected_tokens) == 1 else f"multi_{len(selected_tokens)}_wafers"
+    filtered_report_path = output_base / f"filtered_catts_raw_{safe_token}.xlsx"
+    summary_path = output_base / f"filtered_catts_summary_{safe_token}.json"
+
+    cleaned_df.to_excel(filtered_report_path, index=False)
+    _replace_excel_sheet(final_workbook_path, CATTS_CLEANED_SHEET, cleaned_df)
+    _replace_excel_sheet(final_workbook_path, VID_SHEET, true_vid_df)
+    _replace_excel_sheet(final_workbook_path, WLA_LOTS_SHEET, lot_patterns_df)
+    _apply_short_wid_excel_format(final_workbook_path, CATTS_CLEANED_SHEET, ["FAB_WAFER"])
+
+    summary = {
+        "lot7": str(lot7).upper() if lot7 is not None else None,
+        "wid3": str(wid3).zfill(3) if wid3 is not None else None,
+        "lot7_wid3": safe_token,
+        "lot7_wid3_values": selected_tokens,
+        "selected_wafer_count": len(selected_tokens),
+        "source_file": str(raw_path),
+        "final_workbook": str(final_workbook_path),
+        "vid_sheet": VID_SHEET,
+        "filtered_report": str(filtered_report_path),
+        "total_input_rows": int(len(canonical_df)),
+        "filtered_rows": int(len(cleaned_df)),
+        "filtered_rows_by_wafer": {
+            lot7_wid3_value: int(count)
+            for lot7_wid3_value, count in filtered_df["Lot7_WID3"].value_counts().sort_index().items()
+        },
+        "fake_vid_rows": int(filtered_df["IS_FAKE_VID"].sum()),
+        "true_vid_rows": int(filtered_df["IS_TRUE_VID"].sum()),
+        "wla_lot_columns": lot_columns,
+        "wla_lots": wla_lots,
+        "wla_lot7_patterns": wla_lot_patterns,
+        "visual_id_column": str(visual_id_col),
+        "catts_cleaned_sheet": CATTS_CLEANED_SHEET,
+        "vid_sheet_name": VID_SHEET,
+        "wla_lots_sheet": WLA_LOTS_SHEET,
+    }
+    summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    summary["summary_file"] = str(summary_path)
+    return cleaned_df, summary
+
+
+def fetch_sdhmt_for_wla_lots(summary, config_path="config.yaml", query_path="query.sql", output_path=None):
+    lot_patterns = summary.get("wla_lot7_patterns", [])
+    if not lot_patterns:
+        raise ValueError("No WLA lot7% patterns were derived from the CATTS-cleaned data.")
+
+    config = read_yaml_config(config_path)
+    datasources = config.get("data_source", [])
+    if isinstance(datasources, str):
+        datasources = [datasources]
+
+    query, filter_condition = _load_query_with_filters(query_path, lot_patterns, product="%8P%", days=600)
+
+    all_results = []
+    for datasource in datasources:
+        all_results.extend(execute_query(query, datasource))
+
+    sdhmt_df = wrangle_results(all_results)
+    required_query_columns = [
+        "LOT",
+        "WAFER_ID",
+        "WAFER_SCRIBE",
+        "SORT_WAFER_ID",
+        "SORT_X",
+        "SORT_Y",
+        "INTERFACE_BIN",
+        "FUNCTIONAL_BIN",
+    ]
+    missing_query_columns = [column for column in required_query_columns if column not in sdhmt_df.columns]
+    if missing_query_columns:
+        raise ValueError(
+            "SDHMT query results are missing required columns: " + ", ".join(missing_query_columns)
+        )
+
+    sdhmt_df["WAFER_ID"] = _normalize_short_wid_series(sdhmt_df["WAFER_ID"], "WAFER_ID")
+    sdhmt_df["SORT_WAFER_ID"] = _normalize_short_wid_series(sdhmt_df["SORT_WAFER_ID"], "SORT_WAFER_ID")
+    _validate_long_wafer_id_series(sdhmt_df["WAFER_SCRIBE"], "WAFER_SCRIBE")
+
+    sdhmt_df["WLA die index"] = sdhmt_df.apply(
+        lambda row: _compose_wla_die_index(row["WAFER_SCRIBE"], row["SORT_X"], row["SORT_Y"]),
+        axis=1,
+    )
+    sdhmt_df = sdhmt_df.drop_duplicates().reset_index(drop=True)
+
+    sdhmt_export_df = _align_columns(sdhmt_df, WLA_REQUIRED_COLUMNS)
+
+    final_workbook_path = Path(summary["final_workbook"])
+    cleaned_df = pd.read_excel(final_workbook_path, sheet_name=CATTS_CLEANED_SHEET)
+    lookup_df = (
+        sdhmt_export_df[["WLA die index", "INTERFACE_BIN", "FUNCTIONAL_BIN"]]
+        .dropna(subset=["WLA die index"])
+        .drop_duplicates(subset=["WLA die index"], keep="first")
+        .rename(columns={
+            "INTERFACE_BIN": "SDHMT IB",
+            "FUNCTIONAL_BIN": "SDHMT FB",
+        })
+    )
+
+    merged_df = cleaned_df.drop(columns=[column for column in ["SDHMT IB", "SDHMT FB"] if column in cleaned_df.columns])
+    merged_df = merged_df.merge(lookup_df, how="left", left_on="VISUAL_ID", right_on="WLA die index")
+    if "WLA die index" in merged_df.columns:
+        merged_df.drop(columns=["WLA die index"], inplace=True)
+
+    ordered_columns = CATTS_REQUIRED_COLUMNS + ["SDHMT IB", "SDHMT FB"]
+    merged_df = _align_columns(merged_df, ordered_columns)
+
+    _replace_excel_sheet(final_workbook_path, CATTS_CLEANED_SHEET, merged_df)
+    _replace_excel_sheet(final_workbook_path, WLA_SDHMT_SHEET, sdhmt_export_df)
+    _apply_short_wid_excel_format(final_workbook_path, CATTS_CLEANED_SHEET, ["FAB_WAFER"])
+    _apply_short_wid_excel_format(final_workbook_path, WLA_SDHMT_SHEET, ["WAFER_ID", "SORT_WAFER_ID"])
+
+    step4_summary = {
+        "config_path": str(config_path),
+        "query_path": str(query_path),
+        "filter_condition": filter_condition,
+        "final_workbook": str(final_workbook_path),
+        "sdhmt_rows": int(len(sdhmt_export_df)),
+        "matched_visual_ids": int(merged_df["SDHMT IB"].notna().sum()),
+        "wla_sdhmt_sheet": WLA_SDHMT_SHEET,
+    }
+    return merged_df, sdhmt_export_df, step4_summary
+
+
+def apply_aqua_class_bins_to_final_workbook(final_workbook_path, aqua_workbook_path=None, aqua_df=None, aqua_sheet_name=AQUA_CLASS_SHEET):
+    final_workbook = Path(final_workbook_path)
+    if not final_workbook.exists():
+        raise FileNotFoundError(f"Final workbook not found: {final_workbook}")
+
+    cleaned_df = pd.read_excel(final_workbook, sheet_name=CATTS_CLEANED_SHEET)
+    if aqua_df is None:
+        aqua_workbook = Path(aqua_workbook_path)
+        if not aqua_workbook.exists():
+            raise FileNotFoundError(f"AQUA workbook not found: {aqua_workbook}")
+        aqua_df = pd.read_excel(aqua_workbook, sheet_name="class_7820")
+    else:
+        aqua_workbook = None
+
+    required_aqua_columns = ["Visual_ID", "Unit_Interface_Bin", "Unit_Functional_Bin"]
+    missing_aqua_columns = [column for column in required_aqua_columns if column not in aqua_df.columns]
+    if missing_aqua_columns:
+        raise ValueError(
+            "AQUA workbook is missing required columns: " + ", ".join(missing_aqua_columns)
+        )
+
+    lookup_df = (
+        aqua_df[required_aqua_columns]
+        .dropna(subset=["Visual_ID"])
+        .drop_duplicates(subset=["Visual_ID"], keep="first")
+        .rename(
+            columns={
+                "Unit_Interface_Bin": "Class IB",
+                "Unit_Functional_Bin": "Class FB",
+            }
+        )
+    )
+
+    merged_df = cleaned_df.drop(
+        columns=[column for column in ["Class IB", "Class FB"] if column in cleaned_df.columns]
+    )
+    merged_df = merged_df.merge(lookup_df, how="left", left_on="VISUAL_ID", right_on="Visual_ID")
+    if "Visual_ID" in merged_df.columns:
+        merged_df.drop(columns=["Visual_ID"], inplace=True)
+
+    ordered_columns = CATTS_REQUIRED_COLUMNS + ["SDHMT IB", "SDHMT FB", "Class IB", "Class FB"]
+    merged_df = _align_columns(merged_df, ordered_columns)
+
+    _replace_excel_sheet(final_workbook, aqua_sheet_name, aqua_df)
+    _replace_excel_sheet(final_workbook, CATTS_CLEANED_SHEET, merged_df)
+    _apply_short_wid_excel_format(final_workbook, CATTS_CLEANED_SHEET, ["FAB_WAFER"])
+
+    summary = {
+        "final_workbook": str(final_workbook),
+        "aqua_sheet": aqua_sheet_name,
+        "matched_visual_ids": int(merged_df["Class IB"].notna().sum()),
+        "catts_cleaned_sheet": CATTS_CLEANED_SHEET,
+    }
+    return merged_df, summary

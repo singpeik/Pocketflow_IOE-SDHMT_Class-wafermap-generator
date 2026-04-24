@@ -5,3 +5,5 @@ PyUber @ git+https://github.com/intel-innersource/applications.manufacturing.int
 matplotlib
 python-pptx
 openpyxl
+requests
+requests-kerberos

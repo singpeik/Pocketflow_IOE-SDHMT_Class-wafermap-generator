@@ -55,6 +55,22 @@ Execute the main script from your terminal:
 python main.py
 ```
 
+### Step 1 Input Rules For IOE Workflow
+
+The Step 1 popup now supports both single-wafer and multi-wafer input.
+
+Accepted input methods:
+- Single `Lot7_WID3`, for example `C442Y19_017`
+- Single `Lot8_WID3`, for example `C525Y9K0_102`
+- Multi-wafer paste from an Excel column, one wafer per line
+- Multi-wafer paste separated by tab, space, comma, or semicolon
+
+Normalization behavior:
+- `Lot7_WID3` is used directly after 3-digit WID normalization.
+- `Lot8_WID3` is automatically converted to `Lot7_WID3` by trimming the lot token to 7 characters.
+    - Example: `C525Y9K0_102` becomes `C525Y9K_102`
+- If multiple wafers are pasted, the workflow normalizes every value and filters CATTS rows against the full normalized wafer list.
+
 ### 2. Enter Filters in GUI
 A pop-up window will appear asking for parameters:
 -   **Lot IDs**: Enter a list of Lot IDs you want to query (one lot per line, supporting paste from Excel).
@@ -77,6 +93,89 @@ The application pipeline ultimately generates the following final deliverables d
 -   **`lot level rollup.xlsx`**: Top level aggregated die counts tracking unique "Wafer Counts" grouped flatly per Lot.
 -   **`SDHMT_Report.pptx`**: The complete executive presentation bundle displaying the heatmaps and slide-indexed data tables natively in 16:9 format.
 -   **`SDHMT reject bin summary.pptx`**: The Fail Bin Summary PPT. A deep-dive 16:9 presentation focusing exclusively on maps with specified Interface Bin (IB) fails (Excludes `FB9301` false positives), listing the physical X,Y defect coordinates.
+
+### 5. AQUA Class Data Fetch
+
+This repo now includes a reusable AQUA utility for fetching Class `7820` data from the true VID list stored in `Final.xlsx` tab `VID` during the main workflow.
+
+What is required:
+- AQUA user ID
+- AQUA REST API key
+- the local credentials file `domain-knowledge/wafer-map/AQUA API Key.yaml`
+- `Final_YYYYMMDD.xlsx` with true VID values stored in tab `VID`
+
+What was learned from the sample AQUA client:
+- The GitHub reference `https://github.com/intel-sandbox/aqua-rest-api-client` was used to learn the host mapping and the request order: generate, poll, optionally inspect config, then execute.
+- The sample client was only a reference. The final working utility in this repo still handles the environment-specific parts: proxy bypass, UNC-style execute path, and recovery of the server-side ZIP when direct writeback fails.
+
+Current reusable entry points:
+- Utility module: `utils/aqua_client.py`
+- Standalone CLI: `fetch_aqua_class_data.py`
+- Flow Step 5: `FetchClassDataNode`
+
+Default workflow output:
+- `Final_YYYYMMDD.xlsx` with tab `AQUA class_7820`
+
+How it works now:
+1. Read true VIDs from `Final_YYYYMMDD.xlsx` tab `VID` in the workflow path.
+2. Build the AQUA Class `7820` request in memory.
+3. Generate and poll the AQUA job.
+4. Execute using a UNC-style temporary path.
+5. If direct writeback fails, recover the server-side ZIP path from the AQUA job status message.
+6. Extract the temporary tab-delimited result.
+7. Write the final AQUA Class result into `Final_YYYYMMDD.xlsx` tab `AQUA class_7820` in the workflow path.
+
+The raw AQUA `.txt` file is treated as temporary working data and is not kept as the normal final deliverable.
+
+Example standalone command:
+
+```powershell
+"c:/Users/xiangy1/OneDrive - Intel Corporation/Desktop/.code/pocketflow-IOE-SDHMT-Class-wafermap-generator/.venv/Scripts/python.exe" fetch_aqua_class_data.py --vid-csv VID.csv --credentials "domain-knowledge/wafer-map/AQUA API Key.yaml" --output "AQUA VID Class.xlsx"
+```
+
+Current local documentation:
+- Detailed local guide: `domain-knowledge/wafer-map/AQUA-fetch-guide.md`
+- Local credentials file: `domain-knowledge/wafer-map/AQUA API Key.yaml`
+
+Default final workbook artifact for the workflow:
+- `Final_YYYYMMDD.xlsx`
+
+### 6. IOE Chipping MRB Summary Reporting
+
+Step 6 uses `Final_YYYYMMDD.xlsx` sheet `CATTS-cleaned` after SDHMT and AQUA Class writeback to generate IOE wafer-map reporting and disposition outputs.
+
+Required Step 6 outputs:
+- `IOE chipping MRB summary_YYYYMMDD.pptx`
+- `{LOT7_WID3} MDK_YYYYMMDD.csv` for each wafer with `scrap` disposition
+
+Required PPT structure:
+- First slide must be the summary/title slide.
+- Title must be `IOE chipping MRB summary`.
+- Include current date and `PocketFlow Author: Yang1. Xiang`.
+- For each IOE `LOT7_WID3`, generate 3 slides:
+    1. SDHMT result slide
+    2. Class result slide
+    3. SDHMT + Class combined result slide
+
+Required fail metrics:
+- SDHMT `FB1591` whole-wafer and bottom-half fail counts
+- Class `FB1594` whole-wafer and bottom-half fail counts
+- combined SDHMT `FB1591` + Class `FB1594` whole-wafer and bottom-half fail counts
+
+Bottom-half rule:
+- Y coordinate `0` or negative
+
+Disposition logic:
+- `test% = (total die quantity that has SDHMT or CLASS bin number) / 2200`
+- `test% >= 70%` and combined bottom-half fail `>= 40` -> `scrap`
+- `test% >= 70%` and combined bottom-half fail `< 40` -> `release`
+- `test% < 70%` and combined bottom-half fail `>= 40` -> `scrap`
+- `test% < 70%` and combined bottom-half fail `< 40` -> `Hold`
+
+MDK export rule:
+- For any wafer with `DISPO = scrap`, create `{LOT7_WID3} MDK_YYYYMMDD.csv`.
+- The CSV must contain only one column, `DIEINDEX_X_Y`.
+- Values come from `Final.xlsx` `CATTS-cleaned` column `INTEL_DIE_INDEX` for rows with bottom-half Y coordinates.
 
 ## Project Structure
 

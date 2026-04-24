@@ -1,4 +1,4 @@
-# Design Doc: PyUber SQL Runner
+# Design Doc: IOE SDHMT and Class Wafer Map Intake
 
 > Please DON'T remove notes for AI
 
@@ -6,10 +6,124 @@
 
 > Notes for AI: Keep it simple and clear.
 
-1. User Story: As a user, I define a SQL query and a data source in a YAML file to extract data using PyUber and save it locally without writing code.
-2. Input: A YAML configuration file containing `sql_query` and `data_source` (and optionally `output_path`, defaults to `output.csv`).
-3. Processing: Execute the SQL query against the specified data source using the PyUber package.
-4. Output: Save the query results to a local file (CSV or JSON) based on config.
+1. User Story: As an IOE engineer, I want the app to guide me through the CATTS intake workflow, build a reusable IOE wafer map from a known wafer-map workbook, and filter the uploaded CATTS raw report to one or many selected IOE wafers so the downstream SDHMT and Class analysis can start from consistent inputs.
+2. Input:
+   - The fixed IOE wafer map workbook containing active die X/Y coordinates across 25 wafers.
+   - A user-entered IOE wafer list that may contain `Lot7_WID3` or `Lot8_WID3` values.
+   - A user-uploaded CATTS raw Excel report.
+3. Processing:
+   - Build a master IOE wafer map by unioning active X/Y die locations across the workbook.
+   - Prompt the user for the target IOE wafer identifier list.
+   - Accept single-wafer and multi-wafer paste input from Excel.
+   - Accept values separated by newline, tab, space, comma, or semicolon.
+   - Normalize both `Lot7_WID3` and `Lot8_WID3` user input into `Lot7_WID3` before filtering.
+   - Prompt the user to upload the CATTS raw report after manual CATTS steps.
+   - Filter the CATTS raw report to the selected wafer.
+   - Enforce wafer ID normalization as a required parsing rule. I also fixed one real parsing bug in `ioe_workflow.py`: wafer IDs read from Excel as values like `17.0` are now normalized to `017` instead of `170`. That was the reason the first real test returned zero filtered rows.
+   - Treat `FAB_WAFER`, `WAFER_ID`, and `SORT_WAFER_ID` as short 3-digit WID fields, so values like `17`, `17.0`, or `017` must all normalize to `017`.
+   - Treat `WAFER_SCRIBE` as the long wafer ID field and do not normalize it to a 3-digit WID.
+   - Write `Final_YYYYMMDD.xlsx`, including the `VID` and `WLA lots` tabs from the CATTS data.
+   - Fetch XEUS SDHMT data for the W lot7% list, store the result in `Final_YYYYMMDD.xlsx` tab `WLA lots SDHMT`, and match `VISUAL_ID` to `WLA die index`.
+   - Fetch AQUA Class `7820` data from `Final_YYYYMMDD.xlsx` tab `VID`, write the returned data into `Final_YYYYMMDD.xlsx` tab `AQUA class_7820`, write `Class IB` and `Class FB` back into `Final_YYYYMMDD.xlsx`, and use the updated `CATTS-cleaned` data for IOE wafer-map reporting.
+   - Generate a summary-first PowerPoint that includes per-wafer SDHMT, Class, and combined IOE wafer maps, fail metrics, test-rate calculations, disposition logic, and `scrap` MDK exports.
+   - Preserve X/Y, VID, fake VID, IOE die index, and W lot references for later SDHMT and Class data fetches.
+4. Output:
+   - A generated IOE wafer map JSON file.
+   - `Final_YYYYMMDD.xlsx` with `CATTS-cleaned`, `VID`, `WLA lots`, `WLA lots SDHMT`, and `AQUA class_7820` tabs.
+   - `Final_YYYYMMDD.xlsx` with `Class IB` and `Class FB` written back into `CATTS-cleaned`.
+   - `IOE chipping MRB summary_YYYYMMDD.pptx` with summary and per-wafer wafer-map slides.
+   - `{LOT7_WID3} MDK_YYYYMMDD.csv` for each wafer with `scrap` disposition.
+   - A JSON summary listing filtered row counts and W lot references.
+
+## Wafer ID SPEC
+
+The content of this section is mandatory and must be enforced in the `.py` implementation.
+
+1. **Short WID fields**
+   - `FAB_WAFER`, `WAFER_ID`, and `SORT_WAFER_ID` are short wafer ID fields.
+   - These fields must always normalize to a 3-digit WID.
+   - Examples:
+     - `17` -> `017`
+     - `17.0` -> `017`
+     - `017` -> `017`
+
+2. **Long wafer ID field**
+   - `WAFER_SCRIBE` is the long wafer ID field.
+   - `WAFER_SCRIBE` must remain the full 12-character wafer identifier.
+   - `WAFER_SCRIBE` must never be converted to a 3-digit WID.
+
+3. **Mandatory code enforcement**
+   - Any Python implementation that parses or exports these fields must enforce the short-WID normalization rule for `FAB_WAFER`, `WAFER_ID`, and `SORT_WAFER_ID`.
+   - Any Python implementation that parses or exports `WAFER_SCRIBE` must preserve it as the long wafer ID.
+   - Violating this section is a bug and must be treated as a spec regression.
+
+## VID SPEC
+
+The content of this section is mandatory and must be enforced in the `.py` implementation.
+
+1. **Fake VID definition**
+   - A fake VID is a `VISUAL_ID` value that contains `_`.
+   - A fake VID is not a backend true VID.
+   - A fake VID is the same identifier as the WLA die index.
+   - Example: `AJPHI801MME2_2_-3`
+
+2. **Fake VID usage**
+   - Fake VID must be used only for SDHMT lookup.
+   - Fake VID must be matched exactly against `WLA die index`.
+   - If `CATTS-cleaned`.`VISUAL_ID` equals `WLA lots SDHMT`.`WLA die index`, then:
+     - `INTERFACE_BIN` must populate `SDHMT IB`
+     - `FUNCTIONAL_BIN` must populate `SDHMT FB`
+
+3. **True VID definition**
+   - A true VID is a `VISUAL_ID` value that does not contain `_`.
+   - A true VID is the backend unit identifier used for Class data fetch.
+
+4. **True VID usage**
+   - True VID must be extracted from the selected wafer rows and written to `Final.xlsx` tab `VID`.
+   - `Final.xlsx` tab `VID` is the required input list for Class data fetch.
+   - True VID must not be used as the lookup key for SDHMT `WLA die index` matching.
+
+5. **Mandatory code enforcement**
+   - Any Python implementation that classifies `VISUAL_ID` values must enforce the fake-VID versus true-VID split exactly as defined above.
+   - Any Python implementation that populates `SDHMT IB` and `SDHMT FB` must use only fake VID exact matching to `WLA die index`.
+   - Any Python implementation that prepares Class-fetch inputs must use only true VID values.
+   - Violating this section is a bug and must be treated as a spec regression.
+
+## Bin Hierarchy SPEC
+
+The content of this section is mandatory and must be enforced in the `.py` implementation.
+
+1. **IB definition**
+   - `IB` means `INTERFACE_BIN`.
+   - `IB` values must contain only 1 to 2 digits.
+   - Examples: `IB1`, `IB8`, `IB15`, `IB19`, `IB97`.
+
+2. **FB definition**
+   - `FB` means `FUNCTIONAL_BIN`.
+   - `FB` values must contain 3 to 4 digits.
+   - Examples: `FB101`, `FB144`, `FB1591`, `FB9768`.
+
+3. **IB to FB hierarchy rule**
+   - `FB` is always a sub-category under an `IB` parent bin.
+   - For a 3-digit `FB`, the parent `IB` is the first digit.
+   - For a 4-digit `FB`, the parent `IB` is the first two digits.
+   - Examples:
+     - `FB101` belongs to `IB1`
+     - `FB144` belongs to `IB1`
+     - `FB1591` belongs to `IB15`
+     - `FB9768` belongs to `IB97`
+
+4. **Good die rule**
+   - A good die is any die whose parent bin is `bin1`.
+   - Therefore, a die is good if either:
+     - `IB == 1`, or
+     - `FB` belongs to parent `IB1`.
+   - Examples of good dies include `IB1`, `FB101`, and `FB144`.
+
+5. **Mandatory code enforcement**
+   - Any Python implementation that determines whether a die is good must treat `IB1` and all `FB1xx` descendants as good dies.
+   - Any Python implementation that groups or colors `FB` values must preserve the `FB` to `IB` parent-child relationship defined above.
+   - Violating this section is a bug and must be treated as a spec regression.
 
 
 ## Flow Design
@@ -20,26 +134,24 @@
 
 ### Applicable Design Pattern:
 
-Workflow: A linear pipeline to load configuration, fetch and aggregate data from multiple sources, save raw output, and perform post-processing analysis.
+Workflow: A linear intake pipeline that prepares the IOE geometry first, guides the user through the manual CATTS steps, filters the uploaded raw file into a clean wafer-specific dataset for one or more selected wafers, fetches SDHMT and AQUA Class results back into the final workbook, then generates IOE wafer-map reporting and disposition outputs.
 
 ### Flow high-level Design:
 
-1. **Fetch Data Node**: Loads configuration, user filters (GUI), iterates through specified data sources to execute SQL queries, and wrangles the aggregated results into a DataFrame.
-2. **Save Output Node**: Writes the raw aggregated DataFrame to a file (CSV).
-3. **Wafer Map Check Node**: Checks the extracted `DEVREVSTEP` BOM against the `all_product_maps.json` dictionary. If missing, prompts the user via GUI to upload an example map Excel file, parses it, and saves the new geometric map to the library.
-4. **Data Processing Node**: Performs analysis (wafer level pivot table generation) on the data.
-5. **Lot Level Rollup Node**: Generates lot-level aggregate tracking on the pivots.
-6. **Report Generation Node**: Uses `reporting.py` to draw the mapped visual wafer graphics and generate the native 16:9 PowerPoint `SDHMT_Report.pptx`.
-7. **Generate Reject Summary Node**: Scans explicit Interface Bin (IB) failures (excluding IB6 and non-fails) to draw specific drift mappings and coordinate labels on `SDHMT reject bin summary.pptx`.
+1. **Generate IOE Wafer Map Node**: Reads the 25-wafer IOE wafer-map workbook, unions active X/Y coordinates across wafers, and writes the reusable IOE base map into JSON.
+2. **Collect IOE Inputs Node**: Pops up the Step 1 prompt for an IOE wafer list, accepts `Lot7_WID3` or `Lot8_WID3` input, supports Excel-column paste, normalizes the selection into `Lot7_WID3`, then shows the Step 2 CATTS instruction window and lets the user upload the CATTS raw Excel report.
+3. **Filter CATTS Raw Report Node**: Filters the uploaded CATTS raw report to the selected normalized `Lot7_WID3` list, writes `Final.xlsx`, stores the true VID list in the `VID` tab, collects W lot7% values from `LOT_AT_216365` and `LOT_AT_852060`, and saves the Step 3 artifacts.
+4. **Fetch SDHMT Data Node**: Executes the XEUS SDHMT query using the derived W lot7% list, creates `WLA die index`, appends the `WLA lots SDHMT` tab to `Final.xlsx`, and fills `SDHMT IB` and `SDHMT FB` back into `CATTS-cleaned` by exact fake-VID to `WLA die index` match.
+5. **Fetch Class Data Node**: Uses `Final.xlsx` tab `VID` as the true-VID input list for AQUA API Class `7820` fetch. This step must use the local AQUA credentials YAML file, must write the returned data into `Final.xlsx` tab `AQUA class_7820`, must write `Class IB` and `Class FB` back into `Final.xlsx` `CATTS-cleaned` by exact `VISUAL_ID` match, and must not reuse the fake-VID SDHMT lookup logic.
+6. **Generate IOE MRB Report Node**: Uses `Final.xlsx` `CATTS-cleaned` plus the IOE geometry to build a 5-slide reporting pattern: title page, summary table page, then per-wafer SDHMT, Class, and combined wafer-map slides, plus `{LOT7_WID3} MDK.csv` files for `scrap` wafers.
 
 ```mermaid
 flowchart LR
-   fetch[Fetch Data] --> save[Save Output]
-   save --> mapcheck[Wafer Map Check]
-   mapcheck --> process[Data Processing]
-   process --> lot[Lot Level Rollup]
-   lot --> report[Report Generation]
-   report --> reject[Generate Reject Summary]
+   map[Generate IOE Wafer Map] --> input[Collect IOE Inputs]
+   input --> filter[Filter CATTS Raw Report]
+   filter --> sdhmt[Fetch SDHMT Data]
+   sdhmt --> classFetch[Fetch Class Data]
+   classFetch --> report[Generate IOE MRB Report]
 ```
 ## Utility Functions
 
@@ -47,25 +159,35 @@ flowchart LR
 > 1. Understand the utility function definition thoroughly by reviewing the doc.
 > 2. Include only the necessary utility functions, based on nodes in the flow.
 
-1. **PyUber Client** (`utils/pyuber_client.py`)
-   - *Input*: `query` (str), `data_source` (str)
-   - *Output*: Query results (list of records)
-   - *Necessity*: Wraps PyUber to handle connection and query execution.
+1. **IOE Workflow Utilities** (`utils/ioe_workflow.py`)
+   - *Input*: workbook paths, normalized `Lot7_WID3` list, uploaded CATTS raw report path
+   - *Output*: IOE map JSON, filtered pandas DataFrame, summary JSON
+   - *Necessity*: Centralizes the IOE-specific parsing, filtering, map generation, and GUI prompts.
 
-2. **File IO** (`utils/file_io.py`)
-   - *Input*: `filepath` (str), `data` (optional), `format` (csv/json)
-   - *Output*: Parsed data (for read) or None (for write)
-   - *Necessity*: Reads YAML config and writes output files.
+2. **Tkinter Dialogs** (`utils/ioe_workflow.py`)
+   - *Input*: prompt strings and optional initial directory
+   - *Output*: normalized user selection values and uploaded file paths
+   - *Necessity*: Implements the required Step 1 and Step 2 manual-user guidance workflow.
 
-3. **Data Wrangling** (`utils/data_wrangling.py`)
-   - *Input*: Raw query results (list of dicts)
-   - *Output*: pandas DataFrame
-   - *Necessity*: Converts and cleans raw data into a structured DataFrame.
+3. **XEUS SDHMT Fetch Helpers** (`utils/ioe_workflow.py`)
+   - *Input*: W lot7% patterns, `config.yaml`, and `query.sql`
+   - *Output*: SDHMT DataFrame and updated `Final.xlsx` with `WLA lots SDHMT`
+   - *Necessity*: Implements Step 4 query execution and the `VISUAL_ID` to `WLA die index` lookup.
 
-4. **Data Processing** (`utils/data_processing.py`)
-   - *Input*: pandas DataFrame
-   - *Output*: Processed DataFrame (Pivot Table)
-   - *Necessity*: Performs specific data analysis tasks (e.g., replicating Excel Macros).
+4. **AQUA Client** (`utils/aqua_client.py`)
+   - *Input*: `Final.xlsx` tab `VID`, `domain-knowledge/wafer-map/AQUA API Key.yaml`
+   - *Output*: AQUA Class DataFrame for `Final.xlsx` tab `AQUA class_7820`
+   - *Necessity*: Implements the Step 5 AQUA Class `7820` fetch flow, including generate, poll, execute, server-ZIP recovery, and Excel conversion.
+
+5. **Class Workbook Update Helper** (`utils/ioe_workflow.py`)
+   - *Input*: `Final.xlsx`, AQUA Class DataFrame
+   - *Output*: updated `CATTS-cleaned` sheet with `Class IB` and `Class FB`, plus `AQUA class_7820` tab
+   - *Necessity*: Implements the Step 5 exact `VISUAL_ID` lookup from AQUA Class results back into the cleaned CATTS workbook.
+
+6. **IOE MRB Reporting Utility** (`utils/reporting.py` or new IOE-specific reporting helper)
+   - *Input*: `Final.xlsx`, IOE wafer geometry, and the user-selected normalized `LOT7_WID3` wafer list
+   - *Output*: `IOE chipping MRB summary.pptx` and `{LOT7_WID3} MDK.csv`
+   - *Necessity*: Implements the Step 6 title page, summary/disposition page, SDHMT/Class/combined wafer maps, finalized color rules, fail counting rules, and scrap-wafer MDK export.
 
 ## Node Design
 
@@ -77,9 +199,15 @@ The shared store structure is organized as follows:
 
 ```python
 shared = {
-   "config": { ... },       # Loaded configuration
-   "df": pd.DataFrame,      # Aggregated raw data
-   "pivot_df": pd.DataFrame # Processed analysis data
+   "ioe_wafer_map": dict,             # Master IOE active die map
+   "selected_wafer": dict,            # User-selected normalized Lot7_WID3 list and raw report path
+   "filtered_catts_raw_df": pd.DataFrame,
+   "filtered_catts_raw_summary": dict,
+   "final_cleansed_df": pd.DataFrame,
+   "wla_sdhmt_df": pd.DataFrame,
+   "step4_summary": dict,
+   "class_fetch_summary": dict,
+   "step6_summary": dict
 }
 ```
 
@@ -87,31 +215,51 @@ shared = {
 
 > Notes for AI: Carefully decide whether to use Batch/Async Node/Flow.
 
-1. FetchDataNode
-   - *Purpose*: Load config, query multiple sources, and prepare data.
+1. GenerateIOEWaferMapNode
+   - *Purpose*: Build the reusable IOE wafer map from the provided Excel workbook.
    - *Type*: Regular
    - *Steps*:
-      - *prep*: Read `config_path`.
-      - *exec*: 
-         1. Load YAML config.
-         2. Loop through `data_source` list.
-         3. Call `execute_query` for each source.
-         4. Call `wrangle_results` to create a DataFrame.
-      - *post*: Store `df` and `config` in `shared`.
+      - *prep*: Read the IOE wafer-map source path and target JSON paths from params.
+      - *exec*: Load the workbook, union all valid active die X/Y coordinates across wafers, and write the IOE map JSON.
+      - *post*: Store the generated map metadata in `shared`.
 
-2. SaveOutputNode
-   - *Purpose*: Persist raw results to a file.
+2. CollectIOEInputsNode
+   - *Purpose*: Collect the target wafer selection and CATTS raw report path.
    - *Type*: Regular
    - *Steps*:
-      - *prep*: Retrieve `df` and output settings from `shared`.
-      - *exec*: Write `df` to `output_path`.
-      - *post*: Return "default".
+      - *prep*: Read the preferred initial directory for CATTS file selection.
+      - *exec*: Show the Step 1 input prompt, accept one or many `Lot7_WID3` or `Lot8_WID3` values, normalize them into a `Lot7_WID3` list, then show the Step 2 instruction popup and collect the CATTS raw file upload path.
+      - *post*: Store the normalized wafer list and raw report path in `shared`.
 
-3. DataProcessingNode
-   - *Purpose*: Generate analysis reports (Pivot Table).
+3. FilterCATTSRawReportNode
+   - *Purpose*: Filter the uploaded CATTS raw report to the selected IOE wafer list and preserve the downstream identifiers.
    - *Type*: Regular
    - *Steps*:
-      - *prep*: Retrieve `df` from `shared`.
-      - *exec*: Call `generate_pivot_table` and save the result to `pivot_analysis.csv`.
-      - *post*: Store `pivot_df` in `shared`.
+      - *prep*: Read the normalized `Lot7_WID3` list, raw report path, and output directory.
+      - *exec*: Normalize short wafer ID fields such as `FAB_WAFER` to 3-digit WID values, filter the raw Excel file against the selected `Lot7_WID3` list, classify fake versus true VIDs, collect W lot7% values, write `Final.xlsx`, and store the true VID list in the `VID` tab.
+      - *post*: Store the filtered DataFrame and summary in `shared` and notify the user of the generated files.
+
+4. FetchSDHMTDataNode
+   - *Purpose*: Fetch SDHMT data for the W lot7% list and write the lookup results back into `Final.xlsx`.
+   - *Type*: Regular
+   - *Steps*:
+      - *prep*: Read the Step 3 summary plus `config.yaml` and `query.sql` paths.
+      - *exec*: Normalize short wafer ID fields such as `WAFER_ID` and `SORT_WAFER_ID` to 3-digit WID values, keep `WAFER_SCRIBE` as the long wafer ID, run the XEUS SDHMT query, create `WLA die index`, write the `WLA lots SDHMT` tab into `Final.xlsx`, and match only fake `VISUAL_ID` values to populate `SDHMT IB` and `SDHMT FB`.
+      - *post*: Store the enriched DataFrames and Step 4 summary in `shared` and notify the user of the fetch result.
+
+   5. FetchClassDataNode
+      - *Purpose*: Fetch Class `7820` data from AQUA using the true VID list from `Final.xlsx` tab `VID` and write Class bins back into `Final.xlsx`.
+      - *Type*: Regular
+      - *Steps*:
+      - *prep*: Read `Final.xlsx`, the `VID` sheet name, and the local AQUA credentials YAML path.
+      - *exec*: Build the AQUA request from true VIDs only, call AQUA generate and execute, recover the server ZIP if needed, convert the temporary AQUA result into a DataFrame, write that result into `Final.xlsx` tab `AQUA class_7820`, then exact-match `VISUAL_ID` against `CATTS-cleaned` and populate `Class IB` and `Class FB` from `Unit_Interface_Bin` and `Unit_Functional_Bin`.
+      - *post*: Store the AQUA Class-fetch result metadata in `shared`.
+
+   6. GenerateIOEMRBReportNode
+      - *Purpose*: Generate Step 6 IOE wafer-map reporting, summary/disposition logic, and scrap-wafer MDK exports.
+      - *Type*: Regular
+      - *Steps*:
+      - *prep*: Read `Final.xlsx`, the IOE wafer geometry, and the selected normalized `LOT7_WID3` values.
+      - *exec*: Build a title page, a summary table page, and 3 detail slides per wafer. The summary page must use the finalized Step 6 headers and omit the old subtitle line. The SDHMT map must use red for `FB1591`, green for good dies (`IB1` or `FB1xx`), and grey for all other dies, including rows where both SDHMT cells are empty. The Class map must use purple for `FB1594`, green for good dies (`IB1` or `FB1xx`), and grey for all other dies, including rows where both Class cells are empty. The combined map must use red for SDHMT `FB1591`, purple for Class `FB1594`, green for good dies, grey otherwise, and Class fail color must win if both fail types exist on the same die. Do not render bin numbers inside the die cells. Place a legend beside each detail map. Calculate SDHMT `FB1591`, Class `FB1594`, and combined fail metrics for whole wafer and bottom half, compute `test%`, assign `DISPO`, generate `IOE chipping MRB summary.pptx`, and create `{LOT7_WID3} MDK.csv` for wafers with `scrap` disposition.
+      - *post*: Store the Step 6 reporting summary in `shared`.
 

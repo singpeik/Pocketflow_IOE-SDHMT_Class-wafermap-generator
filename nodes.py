@@ -3,7 +3,23 @@ from utils.file_io import read_yaml_config, save_results
 from utils.pyuber_client import execute_query
 from utils.data_wrangling import wrangle_results
 from utils.data_processing import analyze_data
-from utils.reporting import generate_lot_level_rollup, generate_wafer_maps_and_ppt
+from utils.reporting import generate_ioe_mrb_summary_ppt, generate_lot_level_rollup, generate_wafer_maps_and_ppt
+from utils.ioe_workflow import (
+    AQUA_CLASS_SHEET,
+    VID_SHEET,
+    add_date_stamp_to_path,
+    apply_aqua_class_bins_to_final_workbook,
+    build_ioe_wafer_map,
+    collect_ioe_user_inputs,
+    parse_catts_raw_report,
+    fetch_sdhmt_for_wla_lots,
+)
+from utils.aqua_client import (
+    DEFAULT_AQUA_CREDENTIALS_PATH,
+    DEFAULT_AQUA_OUTPUT_PATH,
+    fetch_aqua_class_7820_from_vid_csv,
+    fetch_aqua_class_7820_from_workbook_vid_sheet,
+)
 from generate_reject_summary import generate_reject_ppt
 import os
 import pandas as pd
@@ -323,4 +339,286 @@ class GenerateRejectSummaryNode(Node):
     
     def post(self, shared, prep_res, exec_res):
         print(f"Reject Binary Summary generated. Output saved to {exec_res}")
+        return "default"
+
+
+class GenerateIOEWaferMapNode(Node):
+    def prep(self, shared):
+        return {
+            "source_path": self.params.get("ioe_map_source"),
+            "output_path": self.params.get("ioe_map_output"),
+            "all_maps_path": self.params.get("all_maps_output"),
+        }
+
+    def exec(self, prep_res):
+        result = build_ioe_wafer_map(
+            source_path=prep_res.get("source_path"),
+            output_path=prep_res.get("output_path"),
+            all_maps_path=prep_res.get("all_maps_path"),
+        )
+        print(
+            f"Generated IOE wafer map from {result['source_file']} with "
+            f"{result['active_die_count']} active die coordinates across {result['wafer_count']} wafers."
+        )
+        return result
+
+    def post(self, shared, prep_res, exec_res):
+        shared["ioe_wafer_map"] = exec_res
+        return "default"
+
+
+class CollectIOEInputsNode(Node):
+    def prep(self, shared):
+        return self.params.get("raw_report_initial_dir")
+
+    def exec(self, initial_dir):
+        result = collect_ioe_user_inputs(initial_dir=initial_dir)
+        print(
+            f"Selected {result['wafer_count']} IOE wafer(s): "
+            f"{', '.join(result['lot7_wid3_values'])} using raw report {result['raw_report_path']}"
+        )
+        return result
+
+    def post(self, shared, prep_res, exec_res):
+        shared["selected_wafer"] = exec_res
+        return "default"
+
+
+class FilterCATTSRawReportNode(Node):
+    def prep(self, shared):
+        selection = shared.get("selected_wafer") or {}
+        return {
+            "raw_report_path": selection.get("raw_report_path"),
+            "lot7": selection.get("lot7"),
+            "wid3": selection.get("wid3"),
+            "lot7_wid3_values": selection.get("lot7_wid3_values"),
+            "output_dir": self.params.get("output_dir"),
+            "final_workbook": self.params.get("final_workbook"),
+        }
+
+    def exec(self, prep_res):
+        filtered_df, summary = parse_catts_raw_report(
+            raw_report_path=prep_res.get("raw_report_path"),
+            lot7=prep_res.get("lot7"),
+            wid3=prep_res.get("wid3"),
+            output_dir=prep_res.get("output_dir"),
+            lot7_wid3_values=prep_res.get("lot7_wid3_values"),
+            final_workbook_path=prep_res.get("final_workbook"),
+        )
+        print(
+            f"Filtered CATTS raw report down to {summary['filtered_rows']} rows for "
+            f"{summary['selected_wafer_count']} wafer(s)."
+        )
+        return filtered_df, summary
+
+    def post(self, shared, prep_res, exec_res):
+        filtered_df, summary = exec_res
+        shared["filtered_catts_raw_df"] = filtered_df
+        shared["filtered_catts_raw_summary"] = summary
+
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            messagebox.showinfo(
+                "IOE Raw Report Ready",
+                (
+                    f"Completed filtering for {summary['selected_wafer_count']} wafer(s).\n"
+                    f"Selections: {', '.join(summary['lot7_wid3_values'])}\n\n"
+                    f"Filtered rows: {summary['filtered_rows']}\n"
+                    f"Fake VID rows: {summary['fake_vid_rows']}\n"
+                    f"True VID rows: {summary['true_vid_rows']}\n\n"
+                    f"VID tab: {summary['vid_sheet_name']}\n"
+                    f"Final workbook: {summary['final_workbook']}\n"
+                    f"Filtered report: {summary['filtered_report']}\n"
+                    f"Summary file: {summary['summary_file']}"
+                ),
+                parent=root,
+            )
+            root.destroy()
+        except Exception as exc:
+            print(f"Unable to show completion popup: {exc}")
+
+        return "default"
+
+
+class FetchSDHMTDataNode(Node):
+    def prep(self, shared):
+        return {
+            "summary": shared.get("filtered_catts_raw_summary") or {},
+            "config_path": self.params.get("config_path", "config.yaml"),
+            "query_path": self.params.get("query_path", "query.sql"),
+            "wla_sdhmt_output": self.params.get("wla_sdhmt_output"),
+        }
+
+    def exec(self, prep_res):
+        cleaned_df, sdhmt_df, step4_summary = fetch_sdhmt_for_wla_lots(
+            summary=prep_res["summary"],
+            config_path=prep_res["config_path"],
+            query_path=prep_res["query_path"],
+            output_path=prep_res.get("wla_sdhmt_output"),
+        )
+        print(
+            f"Fetched {step4_summary['sdhmt_rows']} SDHMT rows and matched "
+            f"{step4_summary['matched_visual_ids']} CATTS Visual_ID values."
+        )
+        return cleaned_df, sdhmt_df, step4_summary
+
+    def post(self, shared, prep_res, exec_res):
+        cleaned_df, sdhmt_df, step4_summary = exec_res
+        shared["final_cleansed_df"] = cleaned_df
+        shared["wla_sdhmt_df"] = sdhmt_df
+        shared["step4_summary"] = step4_summary
+
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            messagebox.showinfo(
+                "SDHMT Fetch Complete",
+                (
+                    f"Final workbook: {step4_summary['final_workbook']}\n"
+                    f"Updated sheet: {step4_summary['wla_sdhmt_sheet']}\n"
+                    f"SDHMT rows: {step4_summary['sdhmt_rows']}\n"
+                    f"Matched CATTS Visual_ID rows: {step4_summary['matched_visual_ids']}"
+                ),
+                parent=root,
+            )
+            root.destroy()
+        except Exception as exc:
+            print(f"Unable to show SDHMT completion popup: {exc}")
+
+        return "default"
+
+
+class FetchClassDataNode(Node):
+    def prep(self, shared):
+        summary = shared.get("filtered_catts_raw_summary") or {}
+        return {
+            "vid_sheet": summary.get("vid_sheet") or VID_SHEET,
+            "final_workbook": summary.get("final_workbook"),
+            "aqua_credentials_path": self.params.get("aqua_credentials_path", str(DEFAULT_AQUA_CREDENTIALS_PATH)),
+            "aqua_output": self.params.get("aqua_output", str(DEFAULT_AQUA_OUTPUT_PATH)),
+            "class_vid_limit": self.params.get("class_vid_limit"),
+        }
+
+    def exec(self, prep_res):
+        try:
+            result = fetch_aqua_class_7820_from_workbook_vid_sheet(
+                final_workbook_path=prep_res["final_workbook"],
+                vid_sheet_name=prep_res["vid_sheet"],
+                credentials_path=prep_res["aqua_credentials_path"],
+                vid_limit=prep_res.get("class_vid_limit"),
+            )
+            _, workbook_summary = apply_aqua_class_bins_to_final_workbook(
+                final_workbook_path=prep_res["final_workbook"],
+                aqua_df=result["result_df"],
+                aqua_sheet_name=AQUA_CLASS_SHEET,
+            )
+            result["final_workbook"] = workbook_summary["final_workbook"]
+            result["matched_visual_ids"] = workbook_summary["matched_visual_ids"]
+            result["aqua_sheet"] = workbook_summary["aqua_sheet"]
+            print(
+                f"Fetched AQUA Class 7820 data for {result['vid_count']} true VID values into {result['final_workbook']} sheet {result['aqua_sheet']}."
+            )
+            return result
+        except Exception as exc:
+            result = {
+                "status": "failed",
+                "vid_sheet": prep_res.get("vid_sheet"),
+                "final_workbook": prep_res.get("final_workbook"),
+                "aqua_credentials_path": prep_res.get("aqua_credentials_path"),
+                "error": str(exc),
+            }
+            print(f"AQUA Class data fetch failed: {exc}")
+            return result
+
+    def post(self, shared, prep_res, exec_res):
+        shared["class_fetch_summary"] = exec_res
+
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            if exec_res.get("status") == "completed":
+                message = (
+                    f"AQUA Class 7820 data fetch complete.\n\n"
+                    f"VID count: {exec_res['vid_count']}\n"
+                    f"Row count: {exec_res['row_count']}\n"
+                    f"Matched CATTS Visual_ID rows: {exec_res['matched_visual_ids']}\n"
+                    f"AQUA sheet: {exec_res['aqua_sheet']}\n"
+                    f"Final workbook: {exec_res['final_workbook']}"
+                )
+            else:
+                message = (
+                    "AQUA Class data fetch did not complete.\n\n"
+                    f"VID sheet: {exec_res.get('vid_sheet')}\n"
+                    f"Final workbook: {exec_res.get('final_workbook')}\n"
+                    f"Credentials: {exec_res.get('aqua_credentials_path')}\n"
+                    f"Error: {exec_res.get('error')}"
+                )
+            messagebox.showinfo("AQUA Class Fetch Result", message, parent=root)
+            root.destroy()
+        except Exception as exc:
+            print(f"Unable to show Class fetch popup: {exc}")
+
+        return "default"
+
+
+class GenerateIOEMRBReportNode(Node):
+    def prep(self, shared):
+        summary = shared.get("filtered_catts_raw_summary") or {}
+        output_dir = self.params.get("output_dir", ".")
+        default_ppt_output = add_date_stamp_to_path(os.path.join(output_dir, "IOE chipping MRB summary.pptx"))
+        return {
+            "final_workbook": summary.get("final_workbook") or self.params.get("final_workbook"),
+            "ioe_map_path": self.params.get("ioe_map_output", "domain-knowledge/wafer-map/ioe_wafer_map.json"),
+            "output_dir": output_dir,
+            "mrb_ppt_output": add_date_stamp_to_path(self.params.get("mrb_ppt_output") or default_ppt_output),
+        }
+
+    def exec(self, prep_res):
+        result = generate_ioe_mrb_summary_ppt(
+            final_workbook_path=prep_res["final_workbook"],
+            ioe_map_path=prep_res["ioe_map_path"],
+            output_ppt_path=prep_res["mrb_ppt_output"],
+            output_dir=prep_res["output_dir"],
+        )
+        print(
+            f"Generated Step 6 MRB summary PPT for {result['wafer_count']} wafer(s) at {result['output_ppt']}."
+        )
+        return result
+
+    def post(self, shared, prep_res, exec_res):
+        shared["step6_summary"] = exec_res
+
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            messagebox.showinfo(
+                "Step 6 MRB Report Complete",
+                (
+                    f"MRB summary PPT: {exec_res['output_ppt']}\n"
+                    f"Wafer count: {exec_res['wafer_count']}\n"
+                    f"MDK outputs: {len(exec_res.get('mdk_outputs', []))}"
+                ),
+                parent=root,
+            )
+            root.destroy()
+        except Exception as exc:
+            print(f"Unable to show Step 6 completion popup: {exc}")
+
         return "default"

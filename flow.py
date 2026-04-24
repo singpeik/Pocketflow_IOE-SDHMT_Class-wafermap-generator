@@ -1,5 +1,6 @@
 from pocketflow import Flow
 from nodes import FetchDataNode, SaveOutputNode, WaferMapCheckNode, DataProcessingNode, LotLevelRollupNode, ReportGenerationNode, GenerateRejectSummaryNode
+from nodes import GenerateIOEWaferMapNode, CollectIOEInputsNode, FilterCATTSRawReportNode, FetchSDHMTDataNode, FetchClassDataNode, GenerateIOEMRBReportNode
 
 def create_pyuber_flow():
     """Create and return the PyUber SQL execution flow."""
@@ -16,3 +17,16 @@ def create_pyuber_flow():
     fetch_data >> save_results >> wafer_map_check >> process_data >> lot_rollup >> report_gen >> reject_summary
     # Create flow starting with fetch_data
     return Flow(start=fetch_data)
+
+
+def create_ioe_flow():
+    """Create and return the IOE intake workflow."""
+    generate_ioe_map = GenerateIOEWaferMapNode()
+    collect_inputs = CollectIOEInputsNode()
+    filter_raw_report = FilterCATTSRawReportNode()
+    fetch_sdhmt = FetchSDHMTDataNode()
+    fetch_class = FetchClassDataNode()
+    generate_mrb_report = GenerateIOEMRBReportNode()
+
+    generate_ioe_map >> collect_inputs >> filter_raw_report >> fetch_sdhmt >> fetch_class >> generate_mrb_report
+    return Flow(start=generate_ioe_map)

@@ -71,3 +71,49 @@ This document tracks the requested outputs and final implementation for the Pock
   * If a BOM is missing from the library and execution pauses safely, and pops up a Tkinter instruction menu telling the user `"No wafer map found in library for product BOM: X. Please upload the example-map file for this specific BOM code product. Instructions to download: 1. Go to CATTS 2. Extended report 3. Die index reports 4. input lot8 to download example-map excel sheet."`. Then, it spawns a native File Dialog selector enabling them to search their PC and upload their CATTS export `.xlsx` directly.
   * **Geometric Assembly/Union**: Once uploaded, the tool parses the `X_LOCATION` and `Y_LOCATION` fields. To account for variations where independent wafers drop coordinates due to prior operational rejections, the engine scans *all* wafers concurrently within the `.xlsx`, extracts distinct coordinate blocks cross-wafer, effectively mapping the full active product geometry accurately without omissions via `.drop_duplicates()`.
   * **Library Save**: Persists the newly aggregated geometry array straight back into the `all_product_maps.json` dictionary under the extracted BOM step, meaning this prompt will never fire for this specific product code sequentially again. Pipeline execution resumes seamlessly.
+
+## 8. IOE Chipping MRB Summary PPT and MDK Export
+* **Step 1 Input Support**:
+  * The Step 1 popup must accept one or many IOE wafer identifiers.
+  * Accepted user input includes `Lot7_WID3`, `Lot8_WID3`, Excel-column paste, and values separated by newline, tab, space, comma, or semicolon.
+  * Any `Lot8_WID3` user input must be auto-converted to `Lot7_WID3` before CATTS filtering.
+    * Example: `C525Y9K0_102` -> `C525Y9K_102`
+* **Action**: Create a Step 6 reporting flow that uses `Final_YYYYMMDD.xlsx` sheet `CATTS-cleaned` to generate IOE wafer-map slides, a summary/disposition PowerPoint, and `LOT7_WID3 MDK_YYYYMMDD.csv` outputs for `scrap` wafers.
+* **Final Output Names**:
+  * `IOE chipping MRB summary_YYYYMMDD.pptx`
+  * `{LOT7_WID3} MDK_YYYYMMDD.csv` for each `scrap` wafer
+* **Detail Slide Requirements**:
+  * For each IOE `LOT7_WID3`, generate 3 slides:
+    * `IOE {LOT7_WID3} SDHMT result`
+    * `IOE {LOT7_WID3} Class result`
+    * `IOE {LOT7_WID3} SDHMT+Class result`
+  * Slide 1 must show SDHMT IB and SDHMT FB IOE wafer maps.
+  * Slide 2 must show Class IB and Class FB IOE wafer maps.
+  * Slide 3 must show combined SDHMT/Class IB and combined SDHMT/Class FB IOE wafer maps.
+  * Combined maps must use red text for SDHMT values and blue text for Class values in the same die cell.
+  * Any die failing `FB1591` or `FB1594` must use tint yellow fill.
+* **Bottom-of-slide Metrics**:
+  * Slide 1: SDHMT `FB1591` whole-wafer and bottom-half fail counts.
+  * Slide 2: Class `FB1594` whole-wafer and bottom-half fail counts.
+  * Slide 3: combined SDHMT `FB1591` + Class `FB1594` whole-wafer and bottom-half fail counts.
+* **Bottom-half Rule**:
+  * `Bottom half` means Y coordinate `0` or any negative value.
+* **Good Die Rule**:
+  * Only `IB1` or `FB1xx` count as electrically good dies.
+* **Summary Slide Requirements**:
+  * The first PPT slide must be the summary/title page.
+  * Title: `IOE chipping MRB summary`
+  * Include current run date and `PocketFlow Author: Yang1. Xiang`.
+  * Summary table must list each IOE `LOT7_WID3`, SDHMT `FB1591` fail counts, Class `FB1594` fail counts, combined fail counts, whole-wafer counts, bottom-half counts, electrical test rate, and `DISPO`.
+* **Electrical Test Rate Formula**:
+  * `test% = (total die quantity that has SDHMT or CLASS bin number) / 2200`
+* **Disposition Criteria**:
+  * `test% >= 70%` and combined bottom-half fail `>= 40` -> `scrap`
+  * `test% >= 70%` and combined bottom-half fail `< 40` -> `release`
+  * `test% < 70%` and combined bottom-half fail `>= 40` -> `scrap`
+  * `test% < 70%` and combined bottom-half fail `< 40` -> `Hold`
+* **MDK.csv Rule**:
+  * For any wafer with `DISPO = scrap`, generate `{LOT7_WID3} MDK_YYYYMMDD.csv`.
+  * CSV header must be `DIEINDEX_X_Y` only.
+  * Content must come from `Final.xlsx` `CATTS-cleaned` column `INTEL_DIE_INDEX`.
+  * Include only rows where the parsed Y coordinate from `INTEL_DIE_INDEX` is `0` or negative.

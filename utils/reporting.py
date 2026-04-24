@@ -3,13 +3,18 @@ import json
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MultipleLocator
 import os
+from pathlib import Path
 from pptx import Presentation
 from pptx.util import Inches, Pt
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_SHAPE
 import traceback
+from utils.ioe_workflow import add_date_stamp_to_path
 
 COLORS = ['yellow', 'orange', 'plum', 'cyan', 'pink', 'lightblue', 'gold', 'salmon', 'tan', 'khaki', 'coral', 'lightgrey', 'thistle']
+IOE_DIE_MARKER_SIZE = 100
+CLASS_FAIL_COLOR = '#B57EDC'
 
 def generate_lot_level_rollup(wafer_path, lot_path):
     print(f'Reading {wafer_path} for lot_level_rollup...')
@@ -377,4 +382,420 @@ def generate_wafer_maps_and_ppt(die_csv, lot_xlsx, wafer_xlsx, map_json, output_
     except Exception as e:
         print(f'Error drawing maps/PPT: {e}')
         traceback.print_exc()
+
+
+def _normalize_lot7_wid3_from_row(row):
+    fab_lot = str(row.get('FAB_LOT') or '').strip().upper()
+    fab_wafer = str(row.get('FAB_WAFER') or '').strip().zfill(3)
+    return f"{fab_lot[:7]}_{fab_wafer}"
+
+
+def _coerce_bin_value(value):
+    if pd.isna(value):
+        return None
+    try:
+        return int(float(value))
+    except Exception:
+        return None
+
+
+def _derive_parent_ib_from_fb(value):
+    fb_value = _coerce_bin_value(value)
+    if fb_value is None:
+        return None
+    fb_digits = str(fb_value)
+    if len(fb_digits) == 3:
+        return int(fb_digits[0])
+    if len(fb_digits) == 4:
+        return int(fb_digits[:2])
+    return None
+
+
+def _is_good_die(ib_value=None, fb_value=None):
+    ib_bin = _coerce_bin_value(ib_value)
+    if ib_bin == 1:
+        return True
+    parent_ib = _derive_parent_ib_from_fb(fb_value)
+    return parent_ib == 1
+
+
+def _is_bottom_half(y_value):
+    if pd.isna(y_value):
+        return False
+    return float(y_value) <= 0
+
+
+def _parse_dieindex_y(intel_die_index):
+    raw_value = str(intel_die_index or '').strip()
+    if not raw_value:
+        return None
+    parts = raw_value.split('_')
+    if len(parts) < 3:
+        return None
+    try:
+        return int(parts[-1])
+    except ValueError:
+        return None
+
+
+def _setup_ioe_map_axes(ax, active_dies, title):
+    xs = [x for x, _ in active_dies]
+    ys = [y for _, y in active_dies]
+    ax.scatter(xs, ys, color='#F2F2F2', marker='s', s=IOE_DIE_MARKER_SIZE, edgecolor='white', alpha=0.9, zorder=1)
+
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    ax.set_xlim(min_x - 0.6, max_x + 0.6)
+    ax.set_ylim(min_y - 0.6, max_y + 0.6)
+    ax.set_aspect('equal', adjustable='box')
+    ax.axis('off')
+
+
+def _sdhmt_map_style(row):
+    fail_value = _coerce_bin_value(row.get('SDHMT FB'))
+    good_ib = _coerce_bin_value(row.get('SDHMT IB'))
+    good_fb = _coerce_bin_value(row.get('SDHMT FB'))
+    has_any = any(
+        _coerce_bin_value(row.get(column_name)) is not None
+        for column_name in ['SDHMT IB', 'SDHMT FB']
+    )
+    if fail_value == 1591:
+        return '#F4A6A6'
+    if _is_good_die(good_ib, good_fb):
+        return '#98FB98'
+    return '#D3D3D3' if has_any else '#D3D3D3'
+
+
+def _class_map_style(row):
+    fail_value = _coerce_bin_value(row.get('Class FB'))
+    good_ib = _coerce_bin_value(row.get('Class IB'))
+    good_fb = _coerce_bin_value(row.get('Class FB'))
+    has_any = any(
+        _coerce_bin_value(row.get(column_name)) is not None
+        for column_name in ['Class IB', 'Class FB']
+    )
+    if fail_value == 1594:
+        return CLASS_FAIL_COLOR
+    if _is_good_die(good_ib, good_fb):
+        return '#98FB98'
+    return '#D3D3D3' if has_any else '#D3D3D3'
+
+
+def _combined_style(row):
+    class_fb = _coerce_bin_value(row.get('Class FB'))
+    class_ib = _coerce_bin_value(row.get('Class IB'))
+    sdhmt_fb = _coerce_bin_value(row.get('SDHMT FB'))
+    sdhmt_ib = _coerce_bin_value(row.get('SDHMT IB'))
+
+    if class_fb == 1594:
+        return CLASS_FAIL_COLOR
+    if sdhmt_fb == 1591:
+        return '#F4A6A6'
+
+    if _is_good_die(class_ib, class_fb) or _is_good_die(sdhmt_ib, sdhmt_fb):
+        return '#98FB98'
+
+    has_any_bin = any(
+        _coerce_bin_value(row.get(column_name)) is not None
+        for column_name in ['SDHMT IB', 'SDHMT FB', 'Class IB', 'Class FB']
+    )
+    if has_any_bin:
+        return '#D3D3D3'
+    return None
+
+
+def _draw_ioe_map(fig_name, active_dies, wafer_df, title, style_resolver):
+    fig, ax = plt.subplots(figsize=(7.2, 7.2))
+    _setup_ioe_map_axes(ax, active_dies, title)
+
+    for _, row in wafer_df.iterrows():
+        x = row.get('X_LOCATION')
+        y = row.get('Y_LOCATION')
+        fill_color = style_resolver(row)
+        if pd.isna(x) or pd.isna(y) or fill_color is None:
+            continue
+
+        x = int(x)
+        y = int(y)
+
+        ax.scatter([x], [y], color=fill_color, marker='s', s=IOE_DIE_MARKER_SIZE, edgecolor='white', linewidths=0.5, zorder=2, alpha=0.98)
+
+    plt.tight_layout(pad=0.15)
+    plt.savefig(fig_name, dpi=180, bbox_inches='tight', pad_inches=0.05)
+    plt.close()
+
+
+def _draw_ioe_combined_map(fig_name, active_dies, wafer_df, title):
+    fig, ax = plt.subplots(figsize=(7.2, 7.2))
+    _setup_ioe_map_axes(ax, active_dies, title)
+
+    for _, row in wafer_df.iterrows():
+        x = row.get('X_LOCATION')
+        y = row.get('Y_LOCATION')
+        fill_color = _combined_style(row)
+        if pd.isna(x) or pd.isna(y) or fill_color is None:
+            continue
+
+        x = int(x)
+        y = int(y)
+
+        ax.scatter([x], [y], color=fill_color, marker='s', s=IOE_DIE_MARKER_SIZE, edgecolor='white', linewidths=0.5, zorder=2, alpha=0.98)
+
+    plt.tight_layout(pad=0.15)
+    plt.savefig(fig_name, dpi=180, bbox_inches='tight', pad_inches=0.05)
+    plt.close()
+
+
+def _add_map_legend(slide, title, items, left=Inches(10.7), top=Inches(1.55), width=Inches(2.1)):
+    title_box = slide.shapes.add_textbox(left, top, width, Inches(0.35))
+    title_frame = title_box.text_frame
+    title_frame.text = title
+    for paragraph in title_frame.paragraphs:
+        for run in paragraph.runs:
+            run.font.size = Pt(14)
+            run.font.bold = True
+
+    current_top = top + Inches(0.5)
+    for label, hex_color in items:
+        shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, left, current_top, Inches(0.28), Inches(0.22))
+        shape.fill.solid()
+        shape.fill.fore_color.rgb = RGBColor.from_string(hex_color.replace('#', ''))
+        shape.line.color.rgb = RGBColor(120, 120, 120)
+
+        text_box = slide.shapes.add_textbox(left + Inches(0.38), current_top - Inches(0.02), width - Inches(0.38), Inches(0.28))
+        text_frame = text_box.text_frame
+        text_frame.text = label
+        for paragraph in text_frame.paragraphs:
+            for run in paragraph.runs:
+                run.font.size = Pt(13)
+        current_top += Inches(0.4)
+
+
+def _count_fails(wafer_df, column_name, target_value):
+    values = wafer_df[column_name].apply(_coerce_bin_value)
+    whole = int((values == target_value).sum())
+    bottom = int(((values == target_value) & wafer_df['Y_LOCATION'].apply(_is_bottom_half)).sum())
+    return whole, bottom
+
+
+def _build_step6_summary_row(lot7_wid3, wafer_df):
+    sdhmt_whole, sdhmt_bottom = _count_fails(wafer_df, 'SDHMT FB', 1591)
+    class_whole, class_bottom = _count_fails(wafer_df, 'Class FB', 1594)
+    combined_whole = sdhmt_whole + class_whole
+    combined_bottom = sdhmt_bottom + class_bottom
+
+    tested_mask = wafer_df[['SDHMT IB', 'SDHMT FB', 'Class IB', 'Class FB']].notna().any(axis=1)
+    tested_count = int(tested_mask.sum())
+    test_rate = tested_count / 2200.0
+
+    if combined_bottom >= 40:
+        dispo = 'scrap'
+    elif test_rate >= 0.70:
+        dispo = 'release'
+    else:
+        dispo = 'Hold'
+
+    return {
+        'LOT7_WID3': lot7_wid3,
+        'SDHMT FB1591 Whole': sdhmt_whole,
+        'SDHMT FB1591 Bottom': sdhmt_bottom,
+        'Class FB1594 Whole': class_whole,
+        'Class FB1594 Bottom': class_bottom,
+        'SDHMT+Class Whole': combined_whole,
+        'SDHMT+Class Bottom': combined_bottom,
+        'Test Rate': test_rate,
+        'DISPO': dispo,
+    }
+
+
+def _write_mdk_csv_if_needed(output_dir, lot7_wid3, wafer_df, dispo):
+    if dispo != 'scrap':
+        return None
+
+    mdk_rows = []
+    for die_index in wafer_df['INTEL_DIE_INDEX'].dropna().astype(str):
+        y_value = _parse_dieindex_y(die_index)
+        if y_value is not None and y_value <= 0:
+            mdk_rows.append({'DIEINDEX_X_Y': die_index})
+
+    mdk_path = add_date_stamp_to_path(Path(output_dir) / f'{lot7_wid3} MDK.csv')
+    pd.DataFrame(mdk_rows).to_csv(mdk_path, index=False)
+    return str(mdk_path)
+
+
+def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_path='IOE chipping MRB summary.pptx', output_dir='.'):
+    final_workbook = Path(final_workbook_path)
+    ioe_map = Path(ioe_map_path)
+    output_ppt = add_date_stamp_to_path(output_ppt_path)
+    output_ppt.parent.mkdir(parents=True, exist_ok=True)
+    Path(output_dir).mkdir(parents=True, exist_ok=True)
+
+    cleaned_df = pd.read_excel(final_workbook, sheet_name='CATTS-cleaned')
+    cleaned_df['LOT7_WID3'] = cleaned_df.apply(_normalize_lot7_wid3_from_row, axis=1)
+
+    map_payload = json.loads(ioe_map.read_text(encoding='utf-8'))
+    active_dies = [tuple(item) for item in map_payload.get('active_dies', [])]
+
+    summary_rows = []
+    mdk_outputs = []
+
+    prs = Presentation()
+    prs.slide_width = Inches(13.3333333)
+    prs.slide_height = Inches(7.5)
+
+    wafer_groups = [(lot7_wid3, wafer_df.copy()) for lot7_wid3, wafer_df in cleaned_df.groupby('LOT7_WID3')]
+    for _, wafer_df in wafer_groups:
+        for col in ['SDHMT IB', 'SDHMT FB', 'Class IB', 'Class FB', 'X_LOCATION', 'Y_LOCATION']:
+            if col in wafer_df.columns:
+                wafer_df[col] = pd.to_numeric(wafer_df[col], errors='coerce')
+
+    for lot7_wid3, wafer_df in wafer_groups:
+        summary_row = _build_step6_summary_row(lot7_wid3, wafer_df)
+        mdk_path = _write_mdk_csv_if_needed(output_dir, lot7_wid3, wafer_df, summary_row['DISPO'])
+        if mdk_path:
+            mdk_outputs.append(mdk_path)
+        summary_rows.append(summary_row)
+
+    summary_df = pd.DataFrame(summary_rows)
+    summary_df = summary_df.rename(
+        columns={
+            'SDHMT FB1591 Whole': 'SDHMT FB1591 whole wafer',
+            'SDHMT FB1591 Bottom': 'SDHMT FB1591 bottom',
+            'Class FB1594 Whole': 'Class FB1594 whole wafer',
+            'Class FB1594 Bottom': 'Class FB1594 bottom',
+            'SDHMT+Class Whole': 'SDHMT+CLASS FB159x whole',
+            'SDHMT+Class Bottom': 'SDHMT+CLASS FB159x bottom',
+            'Test Rate': 'Test %',
+        }
+    )
+    summary_df['Test %'] = summary_df['Test %'].map(lambda value: f'{value:.1%}')
+
+    import datetime
+    today_str = datetime.date.today().strftime('%m/%d/%Y')
+    title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+    title_slide.shapes.title.text = 'IOE chipping MRB summary'
+    title_slide.placeholders[1].text = (
+        f'Generated by PocketFlow on {today_str}\n'
+        'PocketFlow Author: Yang1. Xiang\n\n'
+        'Scope:\n'
+        '1. Summary disposition table\n'
+        '2. SDHMT wafer maps\n'
+        '3. Class wafer maps\n'
+        '4. Combined wafer maps'
+    )
+    for paragraph in title_slide.placeholders[1].text_frame.paragraphs:
+        for run in paragraph.runs:
+            run.font.size = Pt(18)
+
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = 'IOE chipping MRB summary'
+    for paragraph in slide.shapes.title.text_frame.paragraphs:
+        for run in paragraph.runs:
+            run.font.size = Pt(22)
+
+    _add_df_to_slide(
+        slide,
+        summary_df,
+        title=None,
+        left=Inches(0.2),
+        top=Inches(1.1),
+        width=Inches(12.9),
+        height=Inches(4.9),
+        font_size=Pt(14),
+    )
+
+    for lot7_wid3, wafer_df in wafer_groups:
+        sdhmt_whole, sdhmt_bottom = _count_fails(wafer_df, 'SDHMT FB', 1591)
+        class_whole, class_bottom = _count_fails(wafer_df, 'Class FB', 1594)
+        combined_whole = sdhmt_whole + class_whole
+        combined_bottom = sdhmt_bottom + class_bottom
+
+        sdhmt_fb_fig = Path(output_dir) / f'{lot7_wid3}_sdhmt_fb.png'
+        class_fb_fig = Path(output_dir) / f'{lot7_wid3}_class_fb.png'
+        combo_fig = Path(output_dir) / f'{lot7_wid3}_combo.png'
+
+        _draw_ioe_map(str(sdhmt_fb_fig), active_dies, wafer_df, f'{lot7_wid3} SDHMT Map', _sdhmt_map_style)
+        _draw_ioe_map(str(class_fb_fig), active_dies, wafer_df, f'{lot7_wid3} Class Map', _class_map_style)
+        _draw_ioe_combined_map(str(combo_fig), active_dies, wafer_df, f'{lot7_wid3} Combined Map')
+
+        slide1 = prs.slides.add_slide(prs.slide_layouts[5])
+        slide1.shapes.title.text = f'IOE {lot7_wid3} SDHMT result'
+        for paragraph in slide1.shapes.title.text_frame.paragraphs:
+            for run in paragraph.runs:
+                run.font.size = Pt(18)
+        slide1.shapes.add_picture(str(sdhmt_fb_fig), Inches(0.55), Inches(1.18), width=Inches(9.2), height=Inches(5.55))
+        _add_map_legend(
+            slide1,
+            'Legend',
+            [('FB1591 fail', '#F4A6A6'), ('Bin1', '#98FB98'), ('Other bins', '#D3D3D3')],
+            left=Inches(10.1),
+            top=Inches(2.2),
+            width=Inches(2.5),
+        )
+        tx1 = slide1.shapes.add_textbox(Inches(0.45), Inches(6.68), Inches(12.3), Inches(0.45))
+        tx1.text_frame.text = (
+            f'SDHMT FB1591 whole wafer fails: {sdhmt_whole} | '
+            f'SDHMT FB1591 bottom half fails: {sdhmt_bottom}'
+        )
+        for paragraph in tx1.text_frame.paragraphs:
+            for run in paragraph.runs:
+                run.font.size = Pt(14)
+
+        slide2 = prs.slides.add_slide(prs.slide_layouts[5])
+        slide2.shapes.title.text = f'IOE {lot7_wid3} Class result'
+        for paragraph in slide2.shapes.title.text_frame.paragraphs:
+            for run in paragraph.runs:
+                run.font.size = Pt(18)
+        slide2.shapes.add_picture(str(class_fb_fig), Inches(0.55), Inches(1.18), width=Inches(9.2), height=Inches(5.55))
+        _add_map_legend(
+            slide2,
+            'Legend',
+            [('FB1594 fail', CLASS_FAIL_COLOR), ('Bin1', '#98FB98'), ('Other bins', '#D3D3D3')],
+            left=Inches(10.1),
+            top=Inches(2.2),
+            width=Inches(2.5),
+        )
+        tx2 = slide2.shapes.add_textbox(Inches(0.45), Inches(6.68), Inches(12.3), Inches(0.45))
+        tx2.text_frame.text = (
+            f'Class FB1594 whole wafer fails: {class_whole} | '
+            f'Class FB1594 bottom half fails: {class_bottom}'
+        )
+        for paragraph in tx2.text_frame.paragraphs:
+            for run in paragraph.runs:
+                run.font.size = Pt(14)
+
+        slide3 = prs.slides.add_slide(prs.slide_layouts[5])
+        slide3.shapes.title.text = f'IOE {lot7_wid3} SDHMT+Class result'
+        for paragraph in slide3.shapes.title.text_frame.paragraphs:
+            for run in paragraph.runs:
+                run.font.size = Pt(18)
+        slide3.shapes.add_picture(str(combo_fig), Inches(0.55), Inches(1.18), width=Inches(9.2), height=Inches(5.55))
+        _add_map_legend(
+            slide3,
+            'Legend',
+            [('SDHMT FB1591', '#F4A6A6'), ('Class FB1594', CLASS_FAIL_COLOR), ('Bin1', '#98FB98'), ('Other bins', '#D3D3D3')],
+            left=Inches(10.1),
+            top=Inches(2.0),
+            width=Inches(2.55),
+        )
+        tx3 = slide3.shapes.add_textbox(Inches(0.45), Inches(6.68), Inches(12.3), Inches(0.45))
+        tx3.text_frame.text = (
+            f'SDHMT FB1591 + Class FB1594 whole wafer fails: {combined_whole} | '
+            f'SDHMT FB1591 + Class FB1594 bottom half fails: {combined_bottom}'
+        )
+        for paragraph in tx3.text_frame.paragraphs:
+            for run in paragraph.runs:
+                run.font.size = Pt(14)
+
+        for fig_path in [sdhmt_fb_fig, class_fb_fig, combo_fig]:
+            if fig_path.exists():
+                fig_path.unlink()
+
+    prs.save(output_ppt)
+    return {
+        'output_ppt': str(output_ppt),
+        'wafer_count': int(len(summary_rows)),
+        'mdk_outputs': mdk_outputs,
+        'summary_rows': summary_rows,
+    }
 
