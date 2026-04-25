@@ -22,15 +22,15 @@
    - Enforce wafer ID normalization as a required parsing rule. I also fixed one real parsing bug in `ioe_workflow.py`: wafer IDs read from Excel as values like `17.0` are now normalized to `017` instead of `170`. That was the reason the first real test returned zero filtered rows.
    - Treat `FAB_WAFER`, `WAFER_ID`, and `SORT_WAFER_ID` as short 3-digit WID fields, so values like `17`, `17.0`, or `017` must all normalize to `017`.
    - Treat `WAFER_SCRIBE` as the long wafer ID field and do not normalize it to a 3-digit WID.
-   - Write `Final_YYYYMMDD.xlsx`, including the `VID` and `WLA lots` tabs from the CATTS data.
-   - Fetch XEUS SDHMT data for the W lot7% list, store the result in `Final_YYYYMMDD.xlsx` tab `WLA lots SDHMT`, and match `VISUAL_ID` to `WLA die index`.
-   - Fetch AQUA Class `7820` data from `Final_YYYYMMDD.xlsx` tab `VID`, write the returned data into `Final_YYYYMMDD.xlsx` tab `AQUA class_7820`, write `Class IB` and `Class FB` back into `Final_YYYYMMDD.xlsx`, and use the updated `CATTS-cleaned` data for IOE wafer-map reporting.
+   - Write `outputs/Final.xlsx`, including the `VID` and `WLA lots` tabs from the CATTS data.
+   - Fetch XEUS SDHMT data for the W lot7% list, store the result in `outputs/Final.xlsx` tab `WLA lots SDHMT`, and match `VISUAL_ID` to `WLA die index`.
+   - Fetch AQUA Class `7820` data from `outputs/Final.xlsx` tab `VID`, verify HTTPS using `utils/IntelChain.pem`, write the returned data into `outputs/Final.xlsx` tab `AQUA class_7820`, write `Class IB` and `Class FB` back into `outputs/Final.xlsx`, and use the updated `CATTS-cleaned` data for IOE wafer-map reporting.
    - Generate a summary-first PowerPoint that includes per-wafer SDHMT, Class, and combined IOE wafer maps, fail metrics, test-rate calculations, disposition logic, and `scrap` MDK exports.
    - Preserve X/Y, VID, fake VID, IOE die index, and W lot references for later SDHMT and Class data fetches.
 4. Output:
    - A generated IOE wafer map JSON file.
-   - `Final_YYYYMMDD.xlsx` with `CATTS-cleaned`, `VID`, `WLA lots`, `WLA lots SDHMT`, and `AQUA class_7820` tabs.
-   - `Final_YYYYMMDD.xlsx` with `Class IB` and `Class FB` written back into `CATTS-cleaned`.
+   - `outputs/Final.xlsx` with `CATTS-cleaned`, `VID`, `WLA lots`, `WLA lots SDHMT`, and `AQUA class_7820` tabs.
+   - `outputs/Final.xlsx` with `Class IB` and `Class FB` written back into `CATTS-cleaned`.
    - `IOE chipping MRB summary_YYYYMMDD.pptx` with summary and per-wafer wafer-map slides.
    - `{LOT7_WID3} MDK_YYYYMMDD.csv` for each wafer with `scrap` disposition.
    - A JSON summary listing filtered row counts and W lot references.
@@ -140,10 +140,10 @@ Workflow: A linear intake pipeline that prepares the IOE geometry first, guides 
 
 1. **Generate IOE Wafer Map Node**: Reads the 25-wafer IOE wafer-map workbook, unions active X/Y coordinates across wafers, and writes the reusable IOE base map into JSON.
 2. **Collect IOE Inputs Node**: Pops up the Step 1 prompt for an IOE wafer list, accepts `Lot7_WID3` or `Lot8_WID3` input, supports Excel-column paste, normalizes the selection into `Lot7_WID3`, then shows the Step 2 CATTS instruction window and lets the user upload the CATTS raw Excel report.
-3. **Filter CATTS Raw Report Node**: Filters the uploaded CATTS raw report to the selected normalized `Lot7_WID3` list, writes `Final.xlsx`, stores the true VID list in the `VID` tab, collects W lot7% values from `LOT_AT_216365` and `LOT_AT_852060`, and saves the Step 3 artifacts.
-4. **Fetch SDHMT Data Node**: Executes the XEUS SDHMT query using the derived W lot7% list, creates `WLA die index`, appends the `WLA lots SDHMT` tab to `Final.xlsx`, and fills `SDHMT IB` and `SDHMT FB` back into `CATTS-cleaned` by exact fake-VID to `WLA die index` match.
-5. **Fetch Class Data Node**: Uses `Final.xlsx` tab `VID` as the true-VID input list for AQUA API Class `7820` fetch. This step must use the local AQUA credentials YAML file, must write the returned data into `Final.xlsx` tab `AQUA class_7820`, must write `Class IB` and `Class FB` back into `Final.xlsx` `CATTS-cleaned` by exact `VISUAL_ID` match, and must not reuse the fake-VID SDHMT lookup logic.
-6. **Generate IOE MRB Report Node**: Uses `Final.xlsx` `CATTS-cleaned` plus the IOE geometry to build a 5-slide reporting pattern: title page, summary table page, then per-wafer SDHMT, Class, and combined wafer-map slides, plus `{LOT7_WID3} MDK.csv` files for `scrap` wafers.
+3. **Filter CATTS Raw Report Node**: Filters the uploaded CATTS raw report to the selected normalized `Lot7_WID3` list, writes `outputs/Final.xlsx`, stores the true VID list in the `VID` tab, collects W lot7% values from `LOT_AT_216365` and `LOT_AT_852060`, and saves the Step 3 artifacts.
+4. **Fetch SDHMT Data Node**: Executes the XEUS SDHMT query using the derived W lot7% list, creates `WLA die index`, appends the `WLA lots SDHMT` tab to `outputs/Final.xlsx`, and fills `SDHMT IB` and `SDHMT FB` back into `CATTS-cleaned` by exact fake-VID to `WLA die index` match.
+5. **Fetch Class Data Node**: Uses `outputs/Final.xlsx` tab `VID` as the true-VID input list for AQUA API Class `7820` fetch. This step must use the local AQUA credentials YAML file, must write the returned data into `outputs/Final.xlsx` tab `AQUA class_7820`, must write `Class IB` and `Class FB` back into `outputs/Final.xlsx` `CATTS-cleaned` by exact `VISUAL_ID` match, and must not reuse the fake-VID SDHMT lookup logic.
+6. **Generate IOE MRB Report Node**: Uses `outputs/Final.xlsx` `CATTS-cleaned` plus the IOE geometry to build a 5-slide reporting pattern: title page, summary table page, then per-wafer SDHMT, Class, and combined wafer-map slides with visible X/Y axes, plus `{LOT7_WID3} MDK_YYYYMMDD.csv` files for `scrap` wafers.
 
 ```mermaid
 flowchart LR
@@ -171,23 +171,23 @@ flowchart LR
 
 3. **XEUS SDHMT Fetch Helpers** (`utils/ioe_workflow.py`)
    - *Input*: W lot7% patterns, `config.yaml`, and `query.sql`
-   - *Output*: SDHMT DataFrame and updated `Final.xlsx` with `WLA lots SDHMT`
+   - *Output*: SDHMT DataFrame and updated `outputs/Final.xlsx` with `WLA lots SDHMT`
    - *Necessity*: Implements Step 4 query execution and the `VISUAL_ID` to `WLA die index` lookup.
 
 4. **AQUA Client** (`utils/aqua_client.py`)
-   - *Input*: `Final.xlsx` tab `VID`, `domain-knowledge/wafer-map/AQUA API Key.yaml`
-   - *Output*: AQUA Class DataFrame for `Final.xlsx` tab `AQUA class_7820`
-   - *Necessity*: Implements the Step 5 AQUA Class `7820` fetch flow, including generate, poll, execute, server-ZIP recovery, and Excel conversion.
+   - *Input*: `outputs/Final.xlsx` tab `VID`, `domain-knowledge/wafer-map/AQUA API Key.yaml`, `utils/IntelChain.pem`
+   - *Output*: AQUA Class DataFrame for `outputs/Final.xlsx` tab `AQUA class_7820`
+   - *Necessity*: Implements the Step 5 AQUA Class `7820` fetch flow, including Intel CA bundle trust, generate, poll, execute, server-ZIP recovery, and Excel conversion.
 
 5. **Class Workbook Update Helper** (`utils/ioe_workflow.py`)
-   - *Input*: `Final.xlsx`, AQUA Class DataFrame
+   - *Input*: `outputs/Final.xlsx`, AQUA Class DataFrame
    - *Output*: updated `CATTS-cleaned` sheet with `Class IB` and `Class FB`, plus `AQUA class_7820` tab
    - *Necessity*: Implements the Step 5 exact `VISUAL_ID` lookup from AQUA Class results back into the cleaned CATTS workbook.
 
 6. **IOE MRB Reporting Utility** (`utils/reporting.py` or new IOE-specific reporting helper)
-   - *Input*: `Final.xlsx`, IOE wafer geometry, and the user-selected normalized `LOT7_WID3` wafer list
-   - *Output*: `IOE chipping MRB summary.pptx` and `{LOT7_WID3} MDK.csv`
-   - *Necessity*: Implements the Step 6 title page, summary/disposition page, SDHMT/Class/combined wafer maps, finalized color rules, fail counting rules, and scrap-wafer MDK export.
+   - *Input*: `outputs/Final.xlsx`, IOE wafer geometry, and the user-selected normalized `LOT7_WID3` wafer list
+   - *Output*: `IOE chipping MRB summary_YYYYMMDD.pptx` and `{LOT7_WID3} MDK_YYYYMMDD.csv`
+   - *Necessity*: Implements the Step 6 title page, summary/disposition page, SDHMT/Class/combined wafer maps with visible coordinate axes, finalized color rules, fail counting rules, red/bold scrap-row emphasis on the summary page, and scrap-wafer MDK export.
 
 ## Node Design
 
@@ -236,30 +236,30 @@ shared = {
    - *Type*: Regular
    - *Steps*:
       - *prep*: Read the normalized `Lot7_WID3` list, raw report path, and output directory.
-      - *exec*: Normalize short wafer ID fields such as `FAB_WAFER` to 3-digit WID values, filter the raw Excel file against the selected `Lot7_WID3` list, classify fake versus true VIDs, collect W lot7% values, write `Final.xlsx`, and store the true VID list in the `VID` tab.
+      - *exec*: Normalize short wafer ID fields such as `FAB_WAFER` to 3-digit WID values, filter the raw Excel file against the selected `Lot7_WID3` list, classify fake versus true VIDs, collect W lot7% values, write `outputs/Final.xlsx`, and store the true VID list in the `VID` tab.
       - *post*: Store the filtered DataFrame and summary in `shared` and notify the user of the generated files.
 
 4. FetchSDHMTDataNode
-   - *Purpose*: Fetch SDHMT data for the W lot7% list and write the lookup results back into `Final.xlsx`.
+   - *Purpose*: Fetch SDHMT data for the W lot7% list and write the lookup results back into `outputs/Final.xlsx`.
    - *Type*: Regular
    - *Steps*:
       - *prep*: Read the Step 3 summary plus `config.yaml` and `query.sql` paths.
-      - *exec*: Normalize short wafer ID fields such as `WAFER_ID` and `SORT_WAFER_ID` to 3-digit WID values, keep `WAFER_SCRIBE` as the long wafer ID, run the XEUS SDHMT query, create `WLA die index`, write the `WLA lots SDHMT` tab into `Final.xlsx`, and match only fake `VISUAL_ID` values to populate `SDHMT IB` and `SDHMT FB`.
+      - *exec*: Normalize short wafer ID fields such as `WAFER_ID` and `SORT_WAFER_ID` to 3-digit WID values, keep `WAFER_SCRIBE` as the long wafer ID, run the XEUS SDHMT query, create `WLA die index`, write the `WLA lots SDHMT` tab into `outputs/Final.xlsx`, and match only fake `VISUAL_ID` values to populate `SDHMT IB` and `SDHMT FB`.
       - *post*: Store the enriched DataFrames and Step 4 summary in `shared` and notify the user of the fetch result.
 
    5. FetchClassDataNode
-      - *Purpose*: Fetch Class `7820` data from AQUA using the true VID list from `Final.xlsx` tab `VID` and write Class bins back into `Final.xlsx`.
+      - *Purpose*: Fetch Class `7820` data from AQUA using the true VID list from `outputs/Final.xlsx` tab `VID` and write Class bins back into `outputs/Final.xlsx`.
       - *Type*: Regular
       - *Steps*:
-      - *prep*: Read `Final.xlsx`, the `VID` sheet name, and the local AQUA credentials YAML path.
-      - *exec*: Build the AQUA request from true VIDs only, call AQUA generate and execute, recover the server ZIP if needed, convert the temporary AQUA result into a DataFrame, write that result into `Final.xlsx` tab `AQUA class_7820`, then exact-match `VISUAL_ID` against `CATTS-cleaned` and populate `Class IB` and `Class FB` from `Unit_Interface_Bin` and `Unit_Functional_Bin`.
+      - *prep*: Read `outputs/Final.xlsx`, the `VID` sheet name, the local AQUA credentials YAML path, and the Intel CA bundle path.
+      - *exec*: Build the AQUA request from true VIDs only, call AQUA generate and execute with HTTPS verification through `utils/IntelChain.pem`, recover the server ZIP if needed, convert the temporary AQUA result into a DataFrame, write that result into `outputs/Final.xlsx` tab `AQUA class_7820`, then exact-match `VISUAL_ID` against `CATTS-cleaned` and populate `Class IB` and `Class FB` from `Unit_Interface_Bin` and `Unit_Functional_Bin`.
       - *post*: Store the AQUA Class-fetch result metadata in `shared`.
 
    6. GenerateIOEMRBReportNode
       - *Purpose*: Generate Step 6 IOE wafer-map reporting, summary/disposition logic, and scrap-wafer MDK exports.
       - *Type*: Regular
       - *Steps*:
-      - *prep*: Read `Final.xlsx`, the IOE wafer geometry, and the selected normalized `LOT7_WID3` values.
-      - *exec*: Build a title page, a summary table page, and 3 detail slides per wafer. The summary page must use the finalized Step 6 headers and omit the old subtitle line. The SDHMT map must use red for `FB1591`, green for good dies (`IB1` or `FB1xx`), and grey for all other dies, including rows where both SDHMT cells are empty. The Class map must use purple for `FB1594`, green for good dies (`IB1` or `FB1xx`), and grey for all other dies, including rows where both Class cells are empty. The combined map must use red for SDHMT `FB1591`, purple for Class `FB1594`, green for good dies, grey otherwise, and Class fail color must win if both fail types exist on the same die. Do not render bin numbers inside the die cells. Place a legend beside each detail map. Calculate SDHMT `FB1591`, Class `FB1594`, and combined fail metrics for whole wafer and bottom half, compute `test%`, assign `DISPO`, generate `IOE chipping MRB summary.pptx`, and create `{LOT7_WID3} MDK.csv` for wafers with `scrap` disposition.
+      - *prep*: Read `outputs/Final.xlsx`, the IOE wafer geometry, and the selected normalized `LOT7_WID3` values.
+      - *exec*: Build a title page, a summary table page, and 3 detail slides per wafer. The summary page must use the finalized Step 6 headers and omit the old subtitle line. If `DISPO = scrap`, highlight the `LOT7_WID3` and `DISPO` cells in red bold text and display the summary-table `DISPO` value as `scrap - MDK file generated`. The SDHMT map must use red for `FB1591`, green for good dies (`IB1` or `FB1xx`), and grey for all other dies, including rows where both SDHMT cells are empty. The Class map must use purple for `FB1594`, green for good dies (`IB1` or `FB1xx`), and grey for all other dies, including rows where both Class cells are empty. The combined map must use red for SDHMT `FB1591`, purple for Class `FB1594`, green for good dies, grey otherwise, and Class fail color must win if both fail types exist on the same die. Show X and Y coordinate axes with adaptive integer tick spacing on each map. Do not render bin numbers inside the die cells. Place a legend beside each detail map. Calculate SDHMT `FB1591`, Class `FB1594`, and combined fail metrics for whole wafer and bottom half, compute `test%`, assign `DISPO`, generate `IOE chipping MRB summary_YYYYMMDD.pptx`, and create `{LOT7_WID3} MDK_YYYYMMDD.csv` for wafers with `scrap` disposition.
       - *post*: Store the Step 6 reporting summary in `shared`.
 

@@ -30,7 +30,7 @@ def add_date_stamp_to_path(path_like):
 DEFAULT_IOE_WAFER_MAP_OUTPUT = Path("domain-knowledge/wafer-map/ioe_wafer_map.json")
 DEFAULT_ALL_PRODUCT_MAPS_OUTPUT = Path("domain-knowledge/wafer-map/all_product_maps.json")
 DEFAULT_OUTPUT_DIR = Path("outputs")
-DEFAULT_FINAL_WORKBOOK = add_date_stamp_to_path("Final.xlsx")
+DEFAULT_FINAL_WORKBOOK = DEFAULT_OUTPUT_DIR / "Final.xlsx"
 DEFAULT_VID_OUTPUT = Path("VID.csv")
 DEFAULT_WLA_SDHMT_OUTPUT = Path("WLA lots SDHMT.xlsx")
 CATTS_CLEANED_SHEET = "CATTS-cleaned"
@@ -122,6 +122,36 @@ def _find_column(df, candidates, fallback_index=None):
         return df.columns[fallback_index]
 
     raise KeyError(f"Unable to find required column from candidates: {candidates}")
+
+
+def cleanup_ioe_intermediate_files(summary=None, output_dir=None):
+    summary = summary or {}
+    cleanup_targets = []
+
+    for key in ["filtered_report", "summary_file"]:
+        target = summary.get(key)
+        if target:
+            cleanup_targets.append(Path(target))
+
+    if output_dir:
+        cleanup_targets.append(Path(output_dir) / "step6_temp")
+
+    removed_paths = []
+    for target_path in cleanup_targets:
+        if not target_path.exists():
+            continue
+        if target_path.is_dir():
+            for child in sorted(target_path.rglob('*'), reverse=True):
+                if child.is_file():
+                    child.unlink()
+                elif child.is_dir():
+                    child.rmdir()
+            target_path.rmdir()
+        else:
+            target_path.unlink()
+        removed_paths.append(str(target_path))
+
+    return removed_paths
 
 
 def _coerce_wid3(value):
@@ -464,7 +494,7 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
     filtered_df["FAB_WAFER"] = _normalize_short_wid_series(filtered_df[fab_wafer_col], "FAB_WAFER")
     cleaned_df = _align_columns(filtered_df, CATTS_REQUIRED_COLUMNS)
 
-    final_workbook_path = add_date_stamp_to_path(final_workbook_path or DEFAULT_FINAL_WORKBOOK)
+    final_workbook_path = Path(final_workbook_path or DEFAULT_FINAL_WORKBOOK)
     true_vid_df = (
         filtered_df.loc[filtered_df["IS_TRUE_VID"], [visual_id_col]]
         .rename(columns={visual_id_col: "VISUAL_ID"})
@@ -477,6 +507,7 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
 
     output_base = Path(output_dir or DEFAULT_OUTPUT_DIR)
     output_base.mkdir(parents=True, exist_ok=True)
+    final_workbook_path.parent.mkdir(parents=True, exist_ok=True)
 
     safe_token = selected_tokens[0] if len(selected_tokens) == 1 else f"multi_{len(selected_tokens)}_wafers"
     filtered_report_path = output_base / f"filtered_catts_raw_{safe_token}.xlsx"

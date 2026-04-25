@@ -15,6 +15,7 @@ from utils.file_io import read_yaml_config
 
 DEFAULT_AQUA_CREDENTIALS_PATH = Path("domain-knowledge/wafer-map/AQUA API Key.yaml")
 DEFAULT_AQUA_OUTPUT_PATH = Path("AQUA VID Class.xlsx")
+DEFAULT_AQUA_CA_BUNDLE = Path("utils/IntelChain.pem")
 DEFAULT_AQUA_HOSTS = {
     "AMR": "https://aqua-api.intel.com",
     "QA": "https://aqua-intg-api.intel.com",
@@ -162,10 +163,13 @@ def _build_local_unc_path(path):
     return f"\\\\{computer_name}\\{drive.lower()}$\\{tail.replace('/', '\\')}"
 
 
-def _create_session(api_key, verify_ssl=False):
+def _create_session(api_key, verify_ssl=DEFAULT_AQUA_CA_BUNDLE):
     session = requests.Session()
     session.trust_env = False
-    session.verify = verify_ssl
+    if isinstance(verify_ssl, Path):
+        session.verify = str(verify_ssl)
+    else:
+        session.verify = verify_ssl
     session.headers.update({"X-Api-Key": api_key})
     return session
 
@@ -263,7 +267,7 @@ def fetch_aqua_class_7820_from_vid_csv(
     vid_limit=None,
     operation=DEFAULT_CLASS_OPERATION,
     timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
-    verify_ssl=False,
+    verify_ssl=DEFAULT_AQUA_CA_BUNDLE,
 ):
     vids = _load_true_vids(vid_csv_path, limit=vid_limit)
     credentials = _load_aqua_credentials(credentials_path)
@@ -351,7 +355,7 @@ def fetch_aqua_class_7820_from_workbook_vid_sheet(
     vid_limit=None,
     operation=DEFAULT_CLASS_OPERATION,
     timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
-    verify_ssl=False,
+    verify_ssl=DEFAULT_AQUA_CA_BUNDLE,
 ):
     vids = _load_true_vids_from_workbook(final_workbook_path, sheet_name=vid_sheet_name, limit=vid_limit)
     credentials = _load_aqua_credentials(credentials_path)

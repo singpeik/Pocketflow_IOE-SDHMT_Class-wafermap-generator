@@ -10,6 +10,7 @@ from utils.ioe_workflow import (
     add_date_stamp_to_path,
     apply_aqua_class_bins_to_final_workbook,
     build_ioe_wafer_map,
+    cleanup_ioe_intermediate_files,
     collect_ioe_user_inputs,
     parse_catts_raw_report,
     fetch_sdhmt_for_wla_lots,
@@ -415,6 +416,8 @@ class FilterCATTSRawReportNode(Node):
         filtered_df, summary = exec_res
         shared["filtered_catts_raw_df"] = filtered_df
         shared["filtered_catts_raw_summary"] = summary
+        cleanup_paths = cleanup_ioe_intermediate_files(summary)
+        shared["ioe_filter_cleanup_paths"] = cleanup_paths
 
         try:
             import tkinter as tk
@@ -433,14 +436,18 @@ class FilterCATTSRawReportNode(Node):
                     f"True VID rows: {summary['true_vid_rows']}\n\n"
                     f"VID tab: {summary['vid_sheet_name']}\n"
                     f"Final workbook: {summary['final_workbook']}\n"
-                    f"Filtered report: {summary['filtered_report']}\n"
-                    f"Summary file: {summary['summary_file']}"
+                    "Temporary filtered CATTS extract files were cleaned up automatically."
                 ),
                 parent=root,
             )
             root.destroy()
         except Exception as exc:
             print(f"Unable to show completion popup: {exc}")
+
+        if cleanup_paths:
+            print("Removed Step 3 intermediate files:")
+            for cleanup_path in cleanup_paths:
+                print(f"- {cleanup_path}")
 
         return "default"
 
@@ -600,6 +607,10 @@ class GenerateIOEMRBReportNode(Node):
 
     def post(self, shared, prep_res, exec_res):
         shared["step6_summary"] = exec_res
+        cleanup_paths = cleanup_ioe_intermediate_files(
+            output_dir=prep_res.get("output_dir"),
+        )
+        shared["ioe_cleanup_paths"] = cleanup_paths
 
         try:
             import tkinter as tk
@@ -613,12 +624,18 @@ class GenerateIOEMRBReportNode(Node):
                 (
                     f"MRB summary PPT: {exec_res['output_ppt']}\n"
                     f"Wafer count: {exec_res['wafer_count']}\n"
-                    f"MDK outputs: {len(exec_res.get('mdk_outputs', []))}"
+                    f"MDK outputs: {len(exec_res.get('mdk_outputs', []))}\n"
+                    f"Intermediate files removed: {len(cleanup_paths)}"
                 ),
                 parent=root,
             )
             root.destroy()
         except Exception as exc:
             print(f"Unable to show Step 6 completion popup: {exc}")
+
+        if cleanup_paths:
+            print("Removed IOE intermediate files:")
+            for cleanup_path in cleanup_paths:
+                print(f"- {cleanup_path}")
 
         return "default"

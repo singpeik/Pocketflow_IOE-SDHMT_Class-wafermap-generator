@@ -78,7 +78,7 @@ This document tracks the requested outputs and final implementation for the Pock
   * Accepted user input includes `Lot7_WID3`, `Lot8_WID3`, Excel-column paste, and values separated by newline, tab, space, comma, or semicolon.
   * Any `Lot8_WID3` user input must be auto-converted to `Lot7_WID3` before CATTS filtering.
     * Example: `C525Y9K0_102` -> `C525Y9K_102`
-* **Action**: Create a Step 6 reporting flow that uses `Final_YYYYMMDD.xlsx` sheet `CATTS-cleaned` to generate IOE wafer-map slides, a summary/disposition PowerPoint, and `LOT7_WID3 MDK_YYYYMMDD.csv` outputs for `scrap` wafers.
+* **Action**: Create a Step 6 reporting flow that uses `outputs/Final.xlsx` sheet `CATTS-cleaned` to generate IOE wafer-map slides, a summary/disposition PowerPoint, and `LOT7_WID3 MDK_YYYYMMDD.csv` outputs for `scrap` wafers.
 * **Final Output Names**:
   * `IOE chipping MRB summary_YYYYMMDD.pptx`
   * `{LOT7_WID3} MDK_YYYYMMDD.csv` for each `scrap` wafer
@@ -87,11 +87,11 @@ This document tracks the requested outputs and final implementation for the Pock
     * `IOE {LOT7_WID3} SDHMT result`
     * `IOE {LOT7_WID3} Class result`
     * `IOE {LOT7_WID3} SDHMT+Class result`
-  * Slide 1 must show SDHMT IB and SDHMT FB IOE wafer maps.
-  * Slide 2 must show Class IB and Class FB IOE wafer maps.
-  * Slide 3 must show combined SDHMT/Class IB and combined SDHMT/Class FB IOE wafer maps.
-  * Combined maps must use red text for SDHMT values and blue text for Class values in the same die cell.
-  * Any die failing `FB1591` or `FB1594` must use tint yellow fill.
+  * Slide 1 must show the SDHMT IOE wafer map.
+  * Slide 2 must show the Class IOE wafer map.
+  * Slide 3 must show the combined SDHMT/Class IOE wafer map.
+  * Every map must display visible X and Y coordinate axes with adaptive integer tick spacing.
+  * SDHMT `FB1591` fails must render red, Class `FB1594` fails must render purple, electrically good dies must render green, and all other dies must render grey.
 * **Bottom-of-slide Metrics**:
   * Slide 1: SDHMT `FB1591` whole-wafer and bottom-half fail counts.
   * Slide 2: Class `FB1594` whole-wafer and bottom-half fail counts.
@@ -105,6 +105,8 @@ This document tracks the requested outputs and final implementation for the Pock
   * Title: `IOE chipping MRB summary`
   * Include current run date and `PocketFlow Author: Yang1. Xiang`.
   * Summary table must list each IOE `LOT7_WID3`, SDHMT `FB1591` fail counts, Class `FB1594` fail counts, combined fail counts, whole-wafer counts, bottom-half counts, electrical test rate, and `DISPO`.
+  * If `DISPO = scrap`, highlight the `LOT7_WID3` and `DISPO` cells in red bold text.
+  * If `DISPO = scrap`, display the summary-table `DISPO` text as `scrap - MDK file generated`.
 * **Electrical Test Rate Formula**:
   * `test% = (total die quantity that has SDHMT or CLASS bin number) / 2200`
 * **Disposition Criteria**:
@@ -115,5 +117,29 @@ This document tracks the requested outputs and final implementation for the Pock
 * **MDK.csv Rule**:
   * For any wafer with `DISPO = scrap`, generate `{LOT7_WID3} MDK_YYYYMMDD.csv`.
   * CSV header must be `DIEINDEX_X_Y` only.
-  * Content must come from `Final.xlsx` `CATTS-cleaned` column `INTEL_DIE_INDEX`.
+  * Content must come from `outputs/Final.xlsx` `CATTS-cleaned` column `INTEL_DIE_INDEX`.
   * Include only rows where the parsed Y coordinate from `INTEL_DIE_INDEX` is `0` or negative.
+
+## 9. Outputs Folder Cleanup Guidance
+* **Keep**:
+  * `outputs/Final.xlsx`
+  * dated final deliverables such as `IOE chipping MRB summary_YYYYMMDD.pptx`
+  * dated scrap exports such as `{LOT7_WID3} MDK_YYYYMMDD.csv`
+* **Safe to Delete After Verification**:
+  * validation workbooks such as `Final_validation.xlsx` and `Final_single_workbook_validation.xlsx`
+  * undated or superseded Step 6 files and any `step6_temp` contents
+* **Automatic Cleanup**:
+  * `filtered_catts_raw_*.xlsx` and `filtered_catts_summary_*.json` are deleted automatically right after Step 3 writes `outputs/Final.xlsx`.
+  * `step6_temp` contents are deleted automatically when Step 6 reporting completes.
+
+## 10. AQUA Fetch BKM
+* **Default Source**:
+  * Use `outputs/Final.xlsx` tab `VID` as the default source of true VIDs.
+  * `--vid-csv` is optional and should be used only for an intentional CSV-driven fetch.
+* **TLS Trust**:
+  * Use `utils/IntelChain.pem` as the CA bundle for AQUA HTTPS verification.
+  * Do not rely on plain `verify=True` without the repo CA bundle in this environment.
+* **Clone-and-Run Setup**:
+  * Put your AQUA credentials in local ignored file `domain-knowledge/wafer-map/AQUA API Key.yaml`.
+  * Keep `utils/IntelChain.pem` in place.
+  * Use `fetch_aqua_class_data.py` or the main workflow against `outputs/Final.xlsx`.

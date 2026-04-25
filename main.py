@@ -46,17 +46,17 @@ def main():
     parser.add_argument(
         "--final-workbook",
         default=str(DEFAULT_FINAL_WORKBOOK),
-        help="Path to the Final.xlsx workbook produced by the IOE workflow",
+        help="Path to the workflow workbook, defaulting to outputs/Final.xlsx",
     )
     parser.add_argument(
         "--vid-output",
         default=str(DEFAULT_VID_OUTPUT),
-        help="Legacy standalone VID.csv path; the workflow now writes the VID tab into Final.xlsx",
+        help="Legacy standalone VID.csv path; the workflow now writes the VID tab into outputs/Final.xlsx",
     )
     parser.add_argument(
         "--wla-sdhmt-output",
         default=str(DEFAULT_WLA_SDHMT_OUTPUT),
-        help="Legacy standalone Step 4 workbook path; the workflow now writes WLA lots SDHMT into Final.xlsx",
+        help="Legacy standalone Step 4 workbook path; the workflow now writes WLA lots SDHMT into outputs/Final.xlsx",
     )
     parser.add_argument(
         "--aqua-credentials-path",
@@ -66,7 +66,7 @@ def main():
     parser.add_argument(
         "--aqua-output",
         default=str(DEFAULT_AQUA_OUTPUT_PATH),
-        help="Legacy standalone Step 5 workbook path; the workflow now writes AQUA class_7820 into Final.xlsx",
+        help="Legacy standalone Step 5 workbook path; the workflow now writes AQUA class_7820 into outputs/Final.xlsx",
     )
     parser.add_argument(
         "--class-vid-limit",

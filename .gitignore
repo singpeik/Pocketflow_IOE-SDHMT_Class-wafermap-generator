@@ -135,7 +135,7 @@ test*.pptx
 !docs/**
 !domain-knowledge/background-information.md
 !domain-knowledge/output request.md
-!domain-knowledge/AQUA-fetch-guide.md
+!utils/IntelChain.pem
 
 # --- Sensitive Libraries ---
 domain-knowledge/wafer-map/**

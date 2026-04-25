@@ -96,17 +96,24 @@ The application pipeline ultimately generates the following final deliverables d
 
 ### 5. AQUA Class Data Fetch
 
-This repo now includes a reusable AQUA utility for fetching Class `7820` data from the true VID list stored in `Final.xlsx` tab `VID` during the main workflow.
+This repo now includes a reusable AQUA utility for fetching Class `7820` data from the true VID list stored in `outputs/Final.xlsx` tab `VID` during the main workflow.
+
+Important clone/setup note:
+- Files under `domain-knowledge/wafer-map/` are local-only and are not pushed with the normal repo clone.
+- A new user must reach out to the repo owner to get `domain-knowledge/wafer-map/ioe_wafer_map.json`.
+- A new user must also reach out to the repo owner to get the BKM file `domain-knowledge/wafer-map/AQUA-fetch-guide.md`.
+- A new user must create their own local `domain-knowledge/wafer-map/AQUA API Key.yaml` using their own AQUA user ID, API key, and environment.
 
 What is required:
 - AQUA user ID
 - AQUA REST API key
 - the local credentials file `domain-knowledge/wafer-map/AQUA API Key.yaml`
-- `Final_YYYYMMDD.xlsx` with true VID values stored in tab `VID`
+- `outputs/Final.xlsx` with true VID values stored in tab `VID`
+- the bundled CA chain `utils/IntelChain.pem` for Python HTTPS verification
 
 What was learned from the sample AQUA client:
 - The GitHub reference `https://github.com/intel-sandbox/aqua-rest-api-client` was used to learn the host mapping and the request order: generate, poll, optionally inspect config, then execute.
-- The sample client was only a reference. The final working utility in this repo still handles the environment-specific parts: proxy bypass, UNC-style execute path, and recovery of the server-side ZIP when direct writeback fails.
+- The sample client was only a reference. The final working utility in this repo still handles the environment-specific parts: proxy bypass, Intel CA bundle trust, UNC-style execute path, and recovery of the server-side ZIP when direct writeback fails.
 
 Current reusable entry points:
 - Utility module: `utils/aqua_client.py`
@@ -114,35 +121,50 @@ Current reusable entry points:
 - Flow Step 5: `FetchClassDataNode`
 
 Default workflow output:
-- `Final_YYYYMMDD.xlsx` with tab `AQUA class_7820`
+- `outputs/Final.xlsx` with tab `AQUA class_7820`
 
 How it works now:
-1. Read true VIDs from `Final_YYYYMMDD.xlsx` tab `VID` in the workflow path.
-2. Build the AQUA Class `7820` request in memory.
-3. Generate and poll the AQUA job.
-4. Execute using a UNC-style temporary path.
-5. If direct writeback fails, recover the server-side ZIP path from the AQUA job status message.
-6. Extract the temporary tab-delimited result.
-7. Write the final AQUA Class result into `Final_YYYYMMDD.xlsx` tab `AQUA class_7820` in the workflow path.
+1. Read true VIDs from `outputs/Final.xlsx` tab `VID` in the workflow path.
+2. Create the AQUA HTTPS session using `utils/IntelChain.pem` as the CA bundle.
+3. Build the AQUA Class `7820` request in memory.
+4. Generate and poll the AQUA job.
+5. Execute using a UNC-style temporary path.
+6. If direct writeback fails, recover the server-side ZIP path from the AQUA job status message.
+7. Extract the temporary tab-delimited result.
+8. Write the final AQUA Class result into `outputs/Final.xlsx` tab `AQUA class_7820` in the workflow path.
 
 The raw AQUA `.txt` file is treated as temporary working data and is not kept as the normal final deliverable.
 
 Example standalone command:
 
 ```powershell
-"c:/Users/xiangy1/OneDrive - Intel Corporation/Desktop/.code/pocketflow-IOE-SDHMT-Class-wafermap-generator/.venv/Scripts/python.exe" fetch_aqua_class_data.py --vid-csv VID.csv --credentials "domain-knowledge/wafer-map/AQUA API Key.yaml" --output "AQUA VID Class.xlsx"
+"c:/Users/xiangy1/OneDrive - Intel Corporation/Desktop/.code/pocketflow-IOE-SDHMT-Class-wafermap-generator/.venv/Scripts/python.exe" fetch_aqua_class_data.py --credentials "domain-knowledge/wafer-map/AQUA API Key.yaml"
 ```
 
+Workbook mode updates `outputs/Final.xlsx` in place. Use `--vid-csv` together with `--output` only when you intentionally want a separate CSV-driven AQUA export.
+
+Best-known method for new users cloning this repo:
+- Reach out to the repo owner and request the local-only files under `domain-knowledge/wafer-map/`, especially `ioe_wafer_map.json` and `AQUA-fetch-guide.md`.
+- Keep your AQUA credentials local in `domain-knowledge/wafer-map/AQUA API Key.yaml`.
+- Create `domain-knowledge/wafer-map/AQUA API Key.yaml` yourself using your own AQUA `user_id`, `api_key`, and `environment` values.
+- Use the bundled CA chain at `utils/IntelChain.pem`.
+- Use `outputs/Final.xlsx` tab `VID` as the default true-VID input source.
+- Only use `--vid-csv` when you intentionally want a separate CSV-driven fetch.
+
 Current local documentation:
-- Detailed local guide: `domain-knowledge/wafer-map/AQUA-fetch-guide.md`
-- Local credentials file: `domain-knowledge/wafer-map/AQUA API Key.yaml`
+- Local-only BKM guide: `domain-knowledge/wafer-map/AQUA-fetch-guide.md` and must be requested from the repo owner after clone.
+- Local credentials file: `domain-knowledge/wafer-map/AQUA API Key.yaml` and must be created by each user with their own AQUA account information.
 
 Default final workbook artifact for the workflow:
-- `Final_YYYYMMDD.xlsx`
+- `outputs/Final.xlsx`
 
 ### 6. IOE Chipping MRB Summary Reporting
 
-Step 6 uses `Final_YYYYMMDD.xlsx` sheet `CATTS-cleaned` after SDHMT and AQUA Class writeback to generate IOE wafer-map reporting and disposition outputs.
+Step 6 uses `outputs/Final.xlsx` sheet `CATTS-cleaned` after SDHMT and AQUA Class writeback to generate IOE wafer-map reporting and disposition outputs.
+
+IOE map prerequisite:
+- A fresh clone does not include `domain-knowledge/wafer-map/ioe_wafer_map.json`.
+- A new user must request that local IOE wafer-map JSON from the repo owner before running the full IOE workflow.
 
 Required Step 6 outputs:
 - `IOE chipping MRB summary_YYYYMMDD.pptx`
@@ -152,10 +174,16 @@ Required PPT structure:
 - First slide must be the summary/title slide.
 - Title must be `IOE chipping MRB summary`.
 - Include current date and `PocketFlow Author: Yang1. Xiang`.
+- The second slide summary table must highlight `LOT7_WID3` and `DISPO` in red bold text when `DISPO = scrap`.
+- When `DISPO = scrap`, the displayed summary-table value must read `scrap - MDK file generated`.
 - For each IOE `LOT7_WID3`, generate 3 slides:
     1. SDHMT result slide
     2. Class result slide
     3. SDHMT + Class combined result slide
+
+Required wafer-map slide formatting:
+- Show X and Y coordinate axes on each wafer map.
+- Use readable integer tick spacing that adapts to the current IOE wafer-map bounds.
 
 Required fail metrics:
 - SDHMT `FB1591` whole-wafer and bottom-half fail counts
@@ -175,7 +203,12 @@ Disposition logic:
 MDK export rule:
 - For any wafer with `DISPO = scrap`, create `{LOT7_WID3} MDK_YYYYMMDD.csv`.
 - The CSV must contain only one column, `DIEINDEX_X_Y`.
-- Values come from `Final.xlsx` `CATTS-cleaned` column `INTEL_DIE_INDEX` for rows with bottom-half Y coordinates.
+- Values come from `outputs/Final.xlsx` `CATTS-cleaned` column `INTEL_DIE_INDEX` for rows with bottom-half Y coordinates.
+
+Outputs folder retention:
+- Keep `outputs/Final.xlsx` plus the dated final deliverables such as `IOE chipping MRB summary_YYYYMMDD.pptx` and `{LOT7_WID3} MDK_YYYYMMDD.csv`.
+- Step 3 temporary CATTS extracts such as `filtered_catts_raw_*.xlsx` and `filtered_catts_summary_*.json` are removed automatically right after they are merged into `outputs/Final.xlsx`.
+- `step6_temp` contents are removed automatically when Step 6 reporting completes.
 
 ## Project Structure
 

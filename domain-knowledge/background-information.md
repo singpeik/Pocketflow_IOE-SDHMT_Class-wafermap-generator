@@ -108,12 +108,12 @@ Filtering rules:
   - `LOT_AT_1204`
   - `LOT_AT_216365`
   - `LOT_AT_852060`
-- Save the filtered rows and selected columns into `Final_YYYYMMDD.xlsx`.
+- Save the filtered rows and selected columns into `outputs/Final.xlsx`.
   - Tab name: `CATTS-cleaned`
-- Extract the true VIDs from `VISUAL_ID` and save them into `Final_YYYYMMDD.xlsx` tab `VID`.
+- Extract the true VIDs from `VISUAL_ID` and save them into `outputs/Final.xlsx` tab `VID`.
 - Extract the W lot numbers from `LOT_AT_216365` and `LOT_AT_852060`, gather them together, and convert them into `Lot7%` format.
   - Example: `W5124330` becomes `W512433%`
-- Add those W lot7% values into a new tab in `Final_YYYYMMDD.xlsx`.
+- Add those W lot7% values into a new tab in `outputs/Final.xlsx`.
   - Tab name: `WLA lots`
 
 
@@ -247,10 +247,10 @@ Required lookup into `CATTS-cleaned`:
 ### Step 5: AQUA API Fetch for Class Test Data
 
 Goal:
-- Fetch Class Hot test data from AQUA using the true VID list in `Final_YYYYMMDD.xlsx` tab `VID`, limited to operation `7820`, then add the final reviewable data into `Final_YYYYMMDD.xlsx` tab `AQUA class_7820`.
+- Fetch Class Hot test data from AQUA using the true VID list in `outputs/Final.xlsx` tab `VID`, limited to operation `7820`, then add the final reviewable data into `outputs/Final.xlsx` tab `AQUA class_7820`.
 
 Step 5 input:
-- `Final_YYYYMMDD.xlsx` tab `VID` from Step 3
+- `outputs/Final.xlsx` tab `VID` from Step 3
   - This sheet contains only true VID values.
 - Local AQUA credential file:
   - `domain-knowledge/wafer-map/AQUA API Key.yaml`
@@ -258,6 +258,8 @@ Step 5 input:
     - AQUA environment
     - AQUA user ID
     - AQUA REST API key
+- Local CA bundle used by Python HTTPS verification:
+  - `utils/IntelChain.pem`
 
 Expected AQUA query scope:
 - Use only true VID values from `Final.xlsx` tab `VID`.
@@ -270,14 +272,15 @@ Expected app behavior:
 - Build the AQUA Class fetch request from `Final.xlsx` tab `VID` automatically.
 - Use the AQUA REST API, not MIDAS and not PyUber, for Step 5.
 - Use the local AQUA credentials YAML file to authenticate.
+- Use `utils/IntelChain.pem` as the CA bundle for AQUA HTTPS verification.
 - Submit the generate request to AQUA.
 - Poll AQUA job status until ready.
 - Execute the AQUA request.
 - If AQUA direct writeback fails but AQUA exposes a server ZIP path in the job message, recover that ZIP automatically.
 - Convert the AQUA returned tab-delimited data into the final Excel workbook.
-- Save the final Step 5 output into `Final_YYYYMMDD.xlsx` tab:
+- Save the final Step 5 output into `outputs/Final.xlsx` tab:
   - `AQUA class_7820`
-- Open `Final_YYYYMMDD.xlsx` tab `CATTS-cleaned` and create 2 new columns:
+- Open `outputs/Final.xlsx` tab `CATTS-cleaned` and create 2 new columns:
   - `Class IB`
   - `Class FB`
 - Match `CATTS-cleaned`.`VISUAL_ID` to `Final.xlsx`.`AQUA class_7820`.`Visual_ID`.
@@ -286,7 +289,7 @@ Expected app behavior:
   - `Unit_Functional_Bin` into `Class FB`
 
 Expected Step 5 final output:
-- `Final_YYYYMMDD.xlsx` with `AQUA class_7820` tab added.
+- `outputs/Final.xlsx` with `AQUA class_7820` tab added.
   - This workbook is the only normal Excel deliverable for the workflow.
   - The raw AQUA `.txt` data is temporary working data and should not be treated as the normal final output.
 
@@ -315,14 +318,15 @@ Important rule:
 - Step 5 must not use fake VIDs.
 - Step 5 must not reuse the fake-VID `WLA die index` SDHMT matching logic.
 - Step 5 Class-bin lookup must use exact `VISUAL_ID` matching between `CATTS-cleaned` and the AQUA workbook.
+- Step 5 must not depend on the Python default trust store alone for AQUA TLS in this repo environment; use the repo CA bundle.
 
 ### Step 6: IOE Visualization, Reporting, and Disposition
 
 Goal:
-- Use `Final_YYYYMMDD.xlsx` sheet `CATTS-cleaned` to generate IOE wafer-map visualizations, an `IOE chipping MRB summary_YYYYMMDD.pptx` PowerPoint, and `{LOT7_WID3} MDK_YYYYMMDD.csv` files for wafers with `scrap` disposition.
+- Use `outputs/Final.xlsx` sheet `CATTS-cleaned` to generate IOE wafer-map visualizations, an `IOE chipping MRB summary_YYYYMMDD.pptx` PowerPoint, and `{LOT7_WID3} MDK_YYYYMMDD.csv` files for wafers with `scrap` disposition.
 
 Step 6 input:
-- `Final_YYYYMMDD.xlsx` tab `CATTS-cleaned`
+- `outputs/Final.xlsx` tab `CATTS-cleaned`
 - The reusable IOE wafer map from Step 0
 - The user-selected normalized `Lot7_WID3` wafer list from Step 1
 
@@ -366,9 +370,13 @@ Required PowerPoint summary page:
   - `Test %`
   - `DISPO`
 - The summary table font must be large enough to be readable and currently uses page-optimized 14pt content text.
+- If `DISPO = scrap`, highlight the `LOT7_WID3` cell and the `DISPO` cell in red bold text.
+- If `DISPO = scrap`, the displayed `DISPO` text on the summary page must read `scrap - MDK file generated`.
 
 Required per-wafer detailed slides:
 - Repeat the 3-slide IOE wafer-map set for every single IOE `Lot7_WID3` user input from Step 1.
+- Every wafer map must show visible X and Y coordinate axes.
+- Axis tick spacing should adapt to the actual wafer-map coordinate range so the labels remain readable.
 
 Slide 3 requirements:
 - Title format: `IOE {LOT7_WID3} SDHMT result`
@@ -424,7 +432,7 @@ Required MDK.csv output when `DISPO = scrap`:
 - Once 1 IOE `LOT7_WID3` has `DISPO = scrap`, generate `{LOT7_WID3} MDK_YYYYMMDD.csv`.
 - This CSV must contain only 1 column:
   - Column A header = `DIEINDEX_X_Y`
-- Its contents must come from `Final.xlsx` tab `CATTS-cleaned` column `INTEL_DIE_INDEX`.
+- Its contents must come from `outputs/Final.xlsx` tab `CATTS-cleaned` column `INTEL_DIE_INDEX`.
 - Only include rows for the `scrap` wafer where the Y coordinate is `0` or a negative number.
 - The Y coordinate must be parsed from the `INTEL_DIE_INDEX` format.
   - Example: `TSEH80-17A0_4_-46`
@@ -452,8 +460,8 @@ The content of this section is mandatory and must be enforced in the `.py` imple
   - A true VID is the backend unit identifier used for Class data fetch.
 
 4. **True VID usage**
-  - True VID must be extracted from the selected wafer rows and written to `Final.xlsx` tab `VID`.
-  - `Final.xlsx` tab `VID` is the required input list for Class data fetch.
+  - True VID must be extracted from the selected wafer rows and written to `outputs/Final.xlsx` tab `VID`.
+  - `outputs/Final.xlsx` tab `VID` is the required input list for Class data fetch.
   - True VID must not be used as the lookup key for SDHMT `WLA die index` matching.
 
 5. **Mandatory code enforcement**

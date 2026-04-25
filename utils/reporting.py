@@ -101,7 +101,7 @@ def draw_wafer_map(fig_name, active_dies, die_data, title, val_col, color_map, i
     plt.savefig(fig_name, dpi=120)
     plt.close()
 
-def _add_df_to_slide(slide, df, title=None, left=Inches(0.5), top=Inches(1.5), width=Inches(9.0), height=Inches(5.0), font_size=Pt(10), title_size=Pt(20), link_col=None, highlight_bincounts=False):
+def _add_df_to_slide(slide, df, title=None, left=Inches(0.5), top=Inches(1.5), width=Inches(9.0), height=Inches(5.0), font_size=Pt(10), title_size=Pt(20), link_col=None, highlight_bincounts=False, row_style_fn=None):
     if title:
         # Instead of clobbering slide.shapes.title, we add a separate textbox
         # right above the table so that the main slide title remains intact.
@@ -145,6 +145,13 @@ def _add_df_to_slide(slide, df, title=None, left=Inches(0.5), top=Inches(1.5), w
                 run = p.add_run()
                 run.text = val_text
                 run.font.size = font_size
+
+                if row_style_fn is not None:
+                    style = row_style_fn(df.iloc[r], col_name, val_text) or {}
+                    if style.get('bold'):
+                        run.font.bold = True
+                    if style.get('font_color'):
+                        run.font.color.rgb = RGBColor.from_string(style['font_color'].replace('#', ''))
                 
                 if highlight_bincounts and val_text != '' and val_text != '0':
                     if col_name.startswith('IB') or col_name.startswith('FB'):
@@ -438,6 +445,17 @@ def _parse_dieindex_y(intel_die_index):
         return None
 
 
+def _select_axis_tick_step(axis_span):
+    if axis_span <= 0:
+        return 1
+
+    candidate_steps = [1, 2, 5, 10, 20, 25, 50]
+    for step in candidate_steps:
+        if axis_span / step <= 7:
+            return step
+    return candidate_steps[-1]
+
+
 def _setup_ioe_map_axes(ax, active_dies, title):
     xs = [x for x, _ in active_dies]
     ys = [y for _, y in active_dies]
@@ -445,10 +463,21 @@ def _setup_ioe_map_axes(ax, active_dies, title):
 
     min_x, max_x = min(xs), max(xs)
     min_y, max_y = min(ys), max(ys)
+    x_tick_step = _select_axis_tick_step(max_x - min_x)
+    y_tick_step = _select_axis_tick_step(max_y - min_y)
     ax.set_xlim(min_x - 0.6, max_x + 0.6)
     ax.set_ylim(min_y - 0.6, max_y + 0.6)
     ax.set_aspect('equal', adjustable='box')
-    ax.axis('off')
+    ax.set_title(title, fontsize=12)
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(False)
+    ax.spines['bottom'].set_color('#888888')
+    ax.spines['left'].set_color('#888888')
+    ax.tick_params(axis='both', colors='#666666', labelsize=8)
+    ax.xaxis.set_major_locator(MultipleLocator(x_tick_step))
+    ax.yaxis.set_major_locator(MultipleLocator(y_tick_step))
+    ax.set_xlabel('X Coordinate', fontsize=9, color='#555555', weight='bold')
+    ax.set_ylabel('Y Coordinate', fontsize=9, color='#555555', weight='bold')
 
 
 def _sdhmt_map_style(row):
@@ -669,6 +698,14 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         }
     )
     summary_df['Test %'] = summary_df['Test %'].map(lambda value: f'{value:.1%}')
+    summary_df['DISPO'] = summary_df['DISPO'].map(
+        lambda value: 'scrap - MDK file generated' if value == 'scrap' else value
+    )
+
+    def _summary_row_style(row, col_name, _value_text):
+        if str(row.get('DISPO') or '').startswith('scrap') and col_name in ['LOT7_WID3', 'DISPO']:
+            return {'bold': True, 'font_color': '#FF0000'}
+        return None
 
     import datetime
     today_str = datetime.date.today().strftime('%m/%d/%Y')
@@ -702,6 +739,7 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         width=Inches(12.9),
         height=Inches(4.9),
         font_size=Pt(14),
+        row_style_fn=_summary_row_style,
     )
 
     for lot7_wid3, wafer_df in wafer_groups:
