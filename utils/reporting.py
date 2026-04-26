@@ -710,6 +710,7 @@ def _build_step6_summary_row(lot7_wid3, wafer_df):
         'Class FB1594 Bottom': class_bottom,
         'SDHMT+Class Whole': combined_whole,
         'SDHMT+Class Bottom': combined_bottom,
+        'Total Tested Die Qty': tested_count,
         'Test Rate': test_rate,
         'DISPO': dispo,
     }
@@ -730,10 +731,10 @@ def _write_mdk_csv_if_needed(output_dir, lot7_wid3, wafer_df, dispo):
     return str(mdk_path)
 
 
-def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_path='IOE chipping MRB summary.pptx', output_dir='.'):
+def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_path='IOE MRB map summary.pptx', output_dir='.'):
     final_workbook = Path(final_workbook_path)
     ioe_map = Path(ioe_map_path)
-    output_ppt = add_date_stamp_to_path(output_ppt_path)
+    output_ppt = add_date_stamp_to_path(output_ppt_path, separator='')
     output_ppt.parent.mkdir(parents=True, exist_ok=True)
     Path(output_dir).mkdir(parents=True, exist_ok=True)
 
@@ -772,10 +773,12 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
             'Class FB1594 Bottom': 'Class FB1594 bottom',
             'SDHMT+Class Whole': 'SDHMT+CLASS FB159x whole',
             'SDHMT+Class Bottom': 'SDHMT+CLASS FB159x bottom',
-            'Test Rate': 'Test %',
+            'Test Rate': 'Test % (assume 2400 die)',
         }
     )
-    summary_df['Test %'] = summary_df['Test %'].map(lambda value: f'{value:.1%}')
+    summary_df['Test % (assume 2400 die)'] = summary_df['Test % (assume 2400 die)'].map(
+        lambda value: f'{value:.1%}'
+    )
     summary_df['DISPO'] = summary_df['DISPO'].map(
         lambda value: 'scrap - MDK file generated' if value == 'scrap' else value
     )

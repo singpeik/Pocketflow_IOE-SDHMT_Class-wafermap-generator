@@ -607,12 +607,18 @@ class GenerateIOEMRBReportNode(Node):
     def prep(self, shared):
         summary = shared.get("filtered_catts_raw_summary") or {}
         output_dir = self.params.get("output_dir", ".")
-        default_ppt_output = add_date_stamp_to_path(os.path.join(output_dir, "IOE chipping MRB summary.pptx"))
+        default_ppt_output = add_date_stamp_to_path(
+            os.path.join(output_dir, "IOE MRB map summary.pptx"),
+            separator="",
+        )
+        requested_ppt_output = self.params.get("mrb_ppt_output")
+        if requested_ppt_output:
+            requested_ppt_output = add_date_stamp_to_path(requested_ppt_output)
         return {
             "final_workbook": summary.get("final_workbook") or self.params.get("final_workbook"),
             "ioe_map_path": self.params.get("ioe_map_output", "domain-knowledge/wafer-map/ioe_wafer_map.json"),
             "output_dir": output_dir,
-            "mrb_ppt_output": add_date_stamp_to_path(self.params.get("mrb_ppt_output") or default_ppt_output),
+            "mrb_ppt_output": requested_ppt_output or default_ppt_output,
         }
 
     def exec(self, prep_res):

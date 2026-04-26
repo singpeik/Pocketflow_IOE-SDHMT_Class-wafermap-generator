@@ -18,19 +18,20 @@ DEFAULT_IOE_WAFER_MAP_SOURCE = Path(
 RUN_DATE_STAMP = date.today().strftime("%Y%m%d")
 
 
-def add_date_stamp_to_path(path_like):
+def add_date_stamp_to_path(path_like, separator="_"):
     path = Path(path_like)
     suffix = path.suffix
     stem = path.stem
-    if re.search(r"_\d{8}$", stem):
+    date_pattern = rf"{re.escape(separator)}\d{{8}}$" if separator else r"\d{8}$"
+    if re.search(date_pattern, stem):
         return path
-    return path.with_name(f"{stem}_{RUN_DATE_STAMP}{suffix}")
+    return path.with_name(f"{stem}{separator}{RUN_DATE_STAMP}{suffix}")
 
 
 DEFAULT_IOE_WAFER_MAP_OUTPUT = Path("domain-knowledge/wafer-map/ioe_wafer_map.json")
 DEFAULT_ALL_PRODUCT_MAPS_OUTPUT = Path("domain-knowledge/wafer-map/all_product_maps.json")
 DEFAULT_OUTPUT_DIR = Path("outputs")
-DEFAULT_FINAL_WORKBOOK = DEFAULT_OUTPUT_DIR / "Final.xlsx"
+DEFAULT_FINAL_WORKBOOK = add_date_stamp_to_path(DEFAULT_OUTPUT_DIR / "Final.xlsx")
 DEFAULT_VID_OUTPUT = Path("VID.csv")
 DEFAULT_WLA_SDHMT_OUTPUT = Path("WLA lots SDHMT.xlsx")
 CATTS_CLEANED_SHEET = "CATTS-cleaned"

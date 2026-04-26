@@ -2,6 +2,7 @@ from flow import create_ioe_flow
 import argparse
 from utils.aqua_client import DEFAULT_AQUA_CREDENTIALS_PATH, DEFAULT_AQUA_OUTPUT_PATH
 from utils.ioe_workflow import (
+    add_date_stamp_to_path,
     DEFAULT_ALL_PRODUCT_MAPS_OUTPUT,
     DEFAULT_OUTPUT_DIR,
     DEFAULT_FINAL_WORKBOOK,
@@ -111,11 +112,11 @@ def main():
         "raw_report_initial_dir": str(DEFAULT_IOE_WAFER_MAP_SOURCE.parent),
         "config_path": args.config_path,
         "query_path": args.query_path,
-        "final_workbook": args.final_workbook,
+        "final_workbook": str(add_date_stamp_to_path(args.final_workbook)),
         "vid_output": args.vid_output,
         "wla_sdhmt_output": args.wla_sdhmt_output,
         "aqua_credentials_path": args.aqua_credentials_path,
-        "aqua_output": args.aqua_output,
+        "aqua_output": str(add_date_stamp_to_path(args.aqua_output)),
         "class_vid_limit": args.class_vid_limit,
         "mrb_ppt_output": args.mrb_ppt_output,
     }

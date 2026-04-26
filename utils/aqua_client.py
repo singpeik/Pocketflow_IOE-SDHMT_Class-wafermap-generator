@@ -11,10 +11,11 @@ import pandas as pd
 import requests
 
 from utils.file_io import read_yaml_config
+from utils.ioe_workflow import add_date_stamp_to_path
 
 
 DEFAULT_AQUA_CREDENTIALS_PATH = Path("domain-knowledge/wafer-map/AQUA API Key.yaml")
-DEFAULT_AQUA_OUTPUT_PATH = Path("outputs/AQUA class_7820.xlsx")
+DEFAULT_AQUA_OUTPUT_PATH = add_date_stamp_to_path(Path("outputs/AQUA class_7820.xlsx"))
 DEFAULT_AQUA_CA_BUNDLE = Path("utils/IntelChain.pem")
 DEFAULT_AQUA_HOSTS = {
     "AMR": "https://aqua-api.intel.com",

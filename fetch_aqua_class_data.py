@@ -10,7 +10,7 @@ from utils.aqua_client import (
     save_aqua_result_workbook,
 )
 from utils.ioe_workflow import AQUA_CLASS_SHEET
-from utils.ioe_workflow import DEFAULT_FINAL_WORKBOOK, DEFAULT_VID_OUTPUT, VID_SHEET
+from utils.ioe_workflow import add_date_stamp_to_path, DEFAULT_FINAL_WORKBOOK, DEFAULT_VID_OUTPUT, VID_SHEET
 
 
 def main():
@@ -49,6 +49,7 @@ def main():
         help="Optional limit for the number of true VIDs sent to AQUA",
     )
     args = parser.parse_args()
+    args.output = str(add_date_stamp_to_path(args.output))
 
     vid_csv_path = Path(args.vid_csv) if args.vid_csv else None
     workbook_path = Path(args.workbook)
