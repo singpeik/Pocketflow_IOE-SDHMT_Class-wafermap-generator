@@ -14,7 +14,7 @@ from utils.file_io import read_yaml_config
 
 
 DEFAULT_AQUA_CREDENTIALS_PATH = Path("domain-knowledge/wafer-map/AQUA API Key.yaml")
-DEFAULT_AQUA_OUTPUT_PATH = Path("AQUA VID Class.xlsx")
+DEFAULT_AQUA_OUTPUT_PATH = Path("outputs/AQUA class_7820.xlsx")
 DEFAULT_AQUA_CA_BUNDLE = Path("utils/IntelChain.pem")
 DEFAULT_AQUA_HOSTS = {
     "AMR": "https://aqua-api.intel.com",
@@ -43,6 +43,69 @@ PREVIEW_COLUMNS = [
     "Testing_Entity",
     "Package",
 ]
+
+
+def save_aqua_result_workbook(aqua_df, output_path=DEFAULT_AQUA_OUTPUT_PATH, sheet_name="AQUA class_7820"):
+    output_workbook = Path(output_path)
+    output_workbook.parent.mkdir(parents=True, exist_ok=True)
+    with pd.ExcelWriter(output_workbook, engine="openpyxl") as writer:
+        aqua_df.to_excel(writer, index=False, sheet_name=sheet_name)
+    return str(output_workbook)
+
+
+def load_cached_aqua_result_workbook(
+    final_workbook_path,
+    cache_workbook_path=DEFAULT_AQUA_OUTPUT_PATH,
+    vid_sheet_name="VID",
+    cache_sheet_name="AQUA class_7820",
+    vid_limit=None,
+):
+    cache_workbook = Path(cache_workbook_path)
+    if not cache_workbook.exists():
+        return None
+
+    expected_vids = _load_true_vids_from_workbook(final_workbook_path, sheet_name=vid_sheet_name, limit=vid_limit)
+
+    sheet_candidates = [cache_sheet_name]
+    if AQUA_RESULT_SHEET not in sheet_candidates:
+        sheet_candidates.append(AQUA_RESULT_SHEET)
+
+    aqua_df = None
+    loaded_sheet = None
+    for sheet_name in sheet_candidates:
+        try:
+            aqua_df = pd.read_excel(cache_workbook, sheet_name=sheet_name)
+            loaded_sheet = sheet_name
+            break
+        except ValueError:
+            continue
+
+    if aqua_df is None:
+        return None
+    if "Visual_ID" not in aqua_df.columns:
+        return None
+
+    cached_vids = []
+    for value in aqua_df["Visual_ID"].dropna().astype(str):
+        cleaned = value.strip()
+        if cleaned:
+            cached_vids.append(cleaned)
+    cached_vids = list(dict.fromkeys(cached_vids))
+
+    if len(expected_vids) != len(cached_vids) or set(expected_vids) != set(cached_vids):
+        return None
+
+    return {
+        "status": "completed",
+        "source": "cache",
+        "vid_count": len(expected_vids),
+        "vid_sample": expected_vids[:5],
+        "operation": str(DEFAULT_CLASS_OPERATION),
+        "row_count": int(len(aqua_df)),
+        "result_df": aqua_df,
+        "sheet_name": loaded_sheet,
+        "output_path": str(cache_workbook),
+    }
 
 
 class AquaExecutionError(RuntimeError):

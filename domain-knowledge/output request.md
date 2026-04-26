@@ -91,7 +91,10 @@ This document tracks the requested outputs and final implementation for the Pock
   * Slide 2 must show the Class IOE wafer map.
   * Slide 3 must show the combined SDHMT/Class IOE wafer map.
   * Every map must display visible X and Y coordinate axes with adaptive integer tick spacing.
-  * SDHMT `FB1591` fails must render red, Class `FB1594` fails must render purple, electrically good dies must render green, and all other dies must render grey.
+  * Every map must use visible grey background die cells for the full IOE geometry.
+  * Electrical results must render as center dots instead of full-cell fills.
+  * SDHMT `FB1591` fails must render as red dots, Class `FB1594` fails must render as bright-purple dots, electrically good dies must render as tint-green dots, and all other dies must remain background-only grey with no dot.
+  * In the combined map, the Class `FB1594` result must win whenever both SDHMT and Class exist on the same die.
 * **Bottom-of-slide Metrics**:
   * Slide 1: SDHMT `FB1591` whole-wafer and bottom-half fail counts.
   * Slide 2: Class `FB1594` whole-wafer and bottom-half fail counts.
@@ -108,7 +111,7 @@ This document tracks the requested outputs and final implementation for the Pock
   * If `DISPO = scrap`, highlight the `LOT7_WID3` and `DISPO` cells in red bold text.
   * If `DISPO = scrap`, display the summary-table `DISPO` text as `scrap - MDK file generated`.
 * **Electrical Test Rate Formula**:
-  * `test% = (total die quantity that has SDHMT or CLASS bin number) / 2200`
+  * `test% = (total die quantity that has SDHMT or CLASS bin number) / 2400`
 * **Disposition Criteria**:
   * `test% >= 70%` and combined bottom-half fail `>= 40` -> `scrap`
   * `test% >= 70%` and combined bottom-half fail `< 40` -> `release`
@@ -136,6 +139,7 @@ This document tracks the requested outputs and final implementation for the Pock
 * **Default Source**:
   * Use `outputs/Final.xlsx` tab `VID` as the default source of true VIDs.
   * `--vid-csv` is optional and should be used only for an intentional CSV-driven fetch.
+  * Reuse `outputs/AQUA class_7820.xlsx` only when its `Visual_ID` set exactly matches the current `VID` sheet; otherwise perform a fresh AQUA fetch and refresh that workbook.
 * **TLS Trust**:
   * Use `utils/IntelChain.pem` as the CA bundle for AQUA HTTPS verification.
   * Do not rely on plain `verify=True` without the repo CA bundle in this environment.

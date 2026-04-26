@@ -36,6 +36,8 @@ DEFAULT_WLA_SDHMT_OUTPUT = Path("WLA lots SDHMT.xlsx")
 CATTS_CLEANED_SHEET = "CATTS-cleaned"
 VID_SHEET = "VID"
 WLA_LOTS_SHEET = "WLA lots"
+VID_TO_IOE_WLA_SHEET = "VID to IOE&WLA"
+VID_TO_WLA_SHEET = "VID to WLA"
 WLA_SDHMT_SHEET = "WLA lots SDHMT"
 AQUA_CLASS_SHEET = "AQUA class_7820"
 CATTS_REQUIRED_COLUMNS = [
@@ -49,6 +51,18 @@ CATTS_REQUIRED_COLUMNS = [
     "LOT_AT_1204",
     "LOT_AT_216365",
     "LOT_AT_852060",
+]
+WLA_LOOKUP_COLUMNS = ["WLA lot", "WLA wafer", "WLA die index"]
+CATTS_ENRICHED_COLUMNS = CATTS_REQUIRED_COLUMNS + WLA_LOOKUP_COLUMNS
+VID_IOE_WLA_COLUMNS = [
+    "FAB_LOT",
+    "FAB_WAFER",
+    "X_LOCATION",
+    "Y_LOCATION",
+    "VISUAL_ID",
+    "INTEL_DIE_INDEX",
+    "SS_ID",
+    "LOT_AT_1204",
 ]
 WLA_REQUIRED_COLUMNS = [
     "LOT",
@@ -303,6 +317,60 @@ def _compose_wla_die_index(wafer_scribe, sort_x, sort_y):
     return f"{str(wafer_scribe).strip()}_{x_value}_{y_value}"
 
 
+def _normalize_visual_id(value):
+    if pd.isna(value):
+        return None
+
+    normalized = str(value).strip()
+    return normalized or None
+
+
+def _build_vid_cross_reference_tables(canonical_df, selected_tokens, visual_id_col, fab_lot_col, fab_wafer_col):
+    working_df = canonical_df.copy()
+    working_df["VISUAL_ID"] = working_df[visual_id_col].map(_normalize_visual_id)
+    working_df = working_df.dropna(subset=["VISUAL_ID"])
+
+    selected_visual_ids = set(working_df.loc[working_df["Lot7_WID3"].isin(selected_tokens), "VISUAL_ID"].tolist())
+    if not selected_visual_ids:
+        empty_cross_ref = pd.DataFrame(columns=VID_IOE_WLA_COLUMNS)
+        empty_wla = pd.DataFrame(columns=VID_IOE_WLA_COLUMNS)
+        return empty_cross_ref, empty_wla
+
+    working_df = working_df.loc[working_df["VISUAL_ID"].isin(selected_visual_ids)].copy()
+    working_df["FAB_LOT"] = working_df[fab_lot_col].map(lambda value: str(value).strip().upper() if pd.notna(value) else None)
+    working_df["FAB_WAFER"] = _normalize_short_wid_series(working_df[fab_wafer_col], "FAB_WAFER")
+    working_df["ROW_TYPE"] = None
+    working_df.loc[working_df["Lot7_WID3"].isin(selected_tokens), "ROW_TYPE"] = "IOE"
+    working_df.loc[working_df["FAB_LOT"].fillna("").str.startswith("W"), "ROW_TYPE"] = "WLA"
+    working_df = working_df.loc[working_df["ROW_TYPE"].isin(["IOE", "WLA"])].copy()
+
+    token_rank = {token: index for index, token in enumerate(selected_tokens)}
+    working_df["ROW_PRIORITY"] = working_df["ROW_TYPE"].map({"IOE": 0, "WLA": 1})
+    working_df["LOT7_WID3_ORDER"] = working_df["Lot7_WID3"].map(token_rank).fillna(len(token_rank)).astype(int)
+    working_df = working_df.sort_values(
+        by=["VISUAL_ID", "ROW_PRIORITY", "LOT7_WID3_ORDER", "FAB_LOT", "FAB_WAFER", "INTEL_DIE_INDEX"],
+        kind="stable",
+    )
+
+    ioe_rows = (
+        working_df.loc[working_df["ROW_TYPE"] == "IOE"]
+        .drop_duplicates(subset=["VISUAL_ID"], keep="first")
+    )
+    wla_rows = (
+        working_df.loc[working_df["ROW_TYPE"] == "WLA"]
+        .drop_duplicates(subset=["VISUAL_ID"], keep="first")
+    )
+
+    cross_ref_df = pd.concat([ioe_rows, wla_rows], ignore_index=True)
+    cross_ref_df["ROW_PRIORITY"] = cross_ref_df["ROW_TYPE"].map({"IOE": 0, "WLA": 1})
+    cross_ref_df = cross_ref_df.sort_values(by=["VISUAL_ID", "ROW_PRIORITY"], kind="stable")
+    cross_ref_df = _align_columns(cross_ref_df, VID_IOE_WLA_COLUMNS)
+
+    vid_to_wla_df = _align_columns(wla_rows.copy(), VID_IOE_WLA_COLUMNS)
+    vid_to_wla_df = vid_to_wla_df.sort_values(by=["VISUAL_ID", "FAB_LOT", "FAB_WAFER"], kind="stable")
+    return cross_ref_df.reset_index(drop=True), vid_to_wla_df.reset_index(drop=True)
+
+
 def _align_columns(df, ordered_columns):
     aligned = pd.DataFrame()
     for column in ordered_columns:
@@ -494,11 +562,35 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
     filtered_df["FAB_WAFER"] = _normalize_short_wid_series(filtered_df[fab_wafer_col], "FAB_WAFER")
     cleaned_df = _align_columns(filtered_df, CATTS_REQUIRED_COLUMNS)
 
+    vid_to_ioe_wla_df, vid_to_wla_df = _build_vid_cross_reference_tables(
+        canonical_df=canonical_df,
+        selected_tokens=selected_tokens,
+        visual_id_col=visual_id_col,
+        fab_lot_col=fab_lot_col,
+        fab_wafer_col=fab_wafer_col,
+    )
+    wla_lookup_df = (
+        vid_to_wla_df[["VISUAL_ID", "FAB_LOT", "FAB_WAFER", "INTEL_DIE_INDEX"]]
+        .dropna(subset=["VISUAL_ID"])
+        .drop_duplicates(subset=["VISUAL_ID"], keep="first")
+        .rename(columns={
+            "FAB_LOT": "WLA lot",
+            "FAB_WAFER": "WLA wafer",
+            "INTEL_DIE_INDEX": "WLA die index",
+        })
+    )
+    cleaned_df = cleaned_df.drop(columns=[column for column in WLA_LOOKUP_COLUMNS if column in cleaned_df.columns])
+    cleaned_df["VISUAL_ID"] = cleaned_df["VISUAL_ID"].map(_normalize_visual_id)
+    cleaned_df = cleaned_df.merge(wla_lookup_df, how="left", on="VISUAL_ID")
+    cleaned_df = _align_columns(cleaned_df, CATTS_ENRICHED_COLUMNS)
+
     final_workbook_path = Path(final_workbook_path or DEFAULT_FINAL_WORKBOOK)
     true_vid_df = (
         filtered_df.loc[filtered_df["IS_TRUE_VID"], [visual_id_col]]
         .rename(columns={visual_id_col: "VISUAL_ID"})
-        .dropna()
+           .dropna(subset=["VISUAL_ID"])
+           .assign(VISUAL_ID=lambda frame: frame["VISUAL_ID"].map(lambda value: str(value).strip()))
+           .loc[lambda frame: frame["VISUAL_ID"] != ""]
         .drop_duplicates()
         .sort_values("VISUAL_ID")
         .reset_index(drop=True)
@@ -517,7 +609,11 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
     _replace_excel_sheet(final_workbook_path, CATTS_CLEANED_SHEET, cleaned_df)
     _replace_excel_sheet(final_workbook_path, VID_SHEET, true_vid_df)
     _replace_excel_sheet(final_workbook_path, WLA_LOTS_SHEET, lot_patterns_df)
-    _apply_short_wid_excel_format(final_workbook_path, CATTS_CLEANED_SHEET, ["FAB_WAFER"])
+    _replace_excel_sheet(final_workbook_path, VID_TO_IOE_WLA_SHEET, vid_to_ioe_wla_df)
+    _replace_excel_sheet(final_workbook_path, VID_TO_WLA_SHEET, vid_to_wla_df)
+    _apply_short_wid_excel_format(final_workbook_path, CATTS_CLEANED_SHEET, ["FAB_WAFER", "WLA wafer"])
+    _apply_short_wid_excel_format(final_workbook_path, VID_TO_IOE_WLA_SHEET, ["FAB_WAFER"])
+    _apply_short_wid_excel_format(final_workbook_path, VID_TO_WLA_SHEET, ["FAB_WAFER"])
 
     summary = {
         "lot7": str(lot7).upper() if lot7 is not None else None,
@@ -540,6 +636,11 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
         "wla_lot_columns": lot_columns,
         "wla_lots": wla_lots,
         "wla_lot7_patterns": wla_lot_patterns,
+        "vid_to_ioe_wla_sheet": VID_TO_IOE_WLA_SHEET,
+        "vid_to_wla_sheet": VID_TO_WLA_SHEET,
+        "vid_to_ioe_wla_rows": int(len(vid_to_ioe_wla_df)),
+        "vid_to_wla_rows": int(len(vid_to_wla_df)),
+        "wla_lookup_matches": int(cleaned_df["WLA die index"].notna().sum()),
         "visual_id_column": str(visual_id_col),
         "catts_cleaned_sheet": CATTS_CLEANED_SHEET,
         "vid_sheet_name": VID_SHEET,
@@ -608,11 +709,12 @@ def fetch_sdhmt_for_wla_lots(summary, config_path="config.yaml", query_path="que
     )
 
     merged_df = cleaned_df.drop(columns=[column for column in ["SDHMT IB", "SDHMT FB"] if column in cleaned_df.columns])
-    merged_df = merged_df.merge(lookup_df, how="left", left_on="VISUAL_ID", right_on="WLA die index")
+    merged_df["WLA die index"] = merged_df["WLA die index"].map(_normalize_visual_id)
+    merged_df = merged_df.merge(lookup_df, how="left", on="WLA die index")
     if "WLA die index" in merged_df.columns:
-        merged_df.drop(columns=["WLA die index"], inplace=True)
+        merged_df["WLA die index"] = merged_df["WLA die index"].map(_normalize_visual_id)
 
-    ordered_columns = CATTS_REQUIRED_COLUMNS + ["SDHMT IB", "SDHMT FB"]
+    ordered_columns = CATTS_ENRICHED_COLUMNS + ["SDHMT IB", "SDHMT FB"]
     merged_df = _align_columns(merged_df, ordered_columns)
 
     _replace_excel_sheet(final_workbook_path, CATTS_CLEANED_SHEET, merged_df)
@@ -626,9 +728,10 @@ def fetch_sdhmt_for_wla_lots(summary, config_path="config.yaml", query_path="que
         "filter_condition": filter_condition,
         "final_workbook": str(final_workbook_path),
         "sdhmt_rows": int(len(sdhmt_export_df)),
-        "matched_visual_ids": int(merged_df["SDHMT IB"].notna().sum()),
+        "matched_wla_die_indexes": int(merged_df["SDHMT IB"].notna().sum()),
         "wla_sdhmt_sheet": WLA_SDHMT_SHEET,
     }
+    step4_summary["matched_visual_ids"] = step4_summary["matched_wla_die_indexes"]
     return merged_df, sdhmt_export_df, step4_summary
 
 
@@ -642,7 +745,22 @@ def apply_aqua_class_bins_to_final_workbook(final_workbook_path, aqua_workbook_p
         aqua_workbook = Path(aqua_workbook_path)
         if not aqua_workbook.exists():
             raise FileNotFoundError(f"AQUA workbook not found: {aqua_workbook}")
-        aqua_df = pd.read_excel(aqua_workbook, sheet_name="class_7820")
+        sheet_candidates = [aqua_sheet_name]
+        if "class_7820" not in sheet_candidates:
+            sheet_candidates.append("class_7820")
+
+        aqua_df = None
+        for sheet_name in sheet_candidates:
+            try:
+                aqua_df = pd.read_excel(aqua_workbook, sheet_name=sheet_name)
+                break
+            except ValueError:
+                continue
+
+        if aqua_df is None:
+            raise ValueError(
+                f"AQUA workbook {aqua_workbook} does not contain any expected sheet: {sheet_candidates}"
+            )
     else:
         aqua_workbook = None
 
@@ -672,7 +790,7 @@ def apply_aqua_class_bins_to_final_workbook(final_workbook_path, aqua_workbook_p
     if "Visual_ID" in merged_df.columns:
         merged_df.drop(columns=["Visual_ID"], inplace=True)
 
-    ordered_columns = CATTS_REQUIRED_COLUMNS + ["SDHMT IB", "SDHMT FB", "Class IB", "Class FB"]
+    ordered_columns = CATTS_ENRICHED_COLUMNS + ["SDHMT IB", "SDHMT FB", "Class IB", "Class FB"]
     merged_df = _align_columns(merged_df, ordered_columns)
 
     _replace_excel_sheet(final_workbook, aqua_sheet_name, aqua_df)

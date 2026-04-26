@@ -19,7 +19,7 @@ def create_pyuber_flow():
     return Flow(start=fetch_data)
 
 
-def create_ioe_flow():
+def create_ioe_flow(stop_after_step=None):
     """Create and return the IOE intake workflow."""
     generate_ioe_map = GenerateIOEWaferMapNode()
     collect_inputs = CollectIOEInputsNode()
@@ -28,5 +28,15 @@ def create_ioe_flow():
     fetch_class = FetchClassDataNode()
     generate_mrb_report = GenerateIOEMRBReportNode()
 
-    generate_ioe_map >> collect_inputs >> filter_raw_report >> fetch_sdhmt >> fetch_class >> generate_mrb_report
+    generate_ioe_map >> collect_inputs >> filter_raw_report >> fetch_sdhmt
+
+    if stop_after_step == 4:
+        return Flow(start=generate_ioe_map)
+
+    fetch_sdhmt >> fetch_class
+
+    if stop_after_step == 5:
+        return Flow(start=generate_ioe_map)
+
+    fetch_class >> generate_mrb_report
     return Flow(start=generate_ioe_map)

@@ -91,8 +91,31 @@ The application pipeline ultimately generates the following final deliverables d
 -   **`SDHMT die level data.csv`**: The raw database extraction mapped flatly.
 -   **`wafer level rollup.xlsx`**: IB and FB pivots broken out strictly by Wafer bounds.
 -   **`lot level rollup.xlsx`**: Top level aggregated die counts tracking unique "Wafer Counts" grouped flatly per Lot.
--   **`SDHMT_Report.pptx`**: The complete executive presentation bundle displaying the heatmaps and slide-indexed data tables natively in 16:9 format.
--   **`SDHMT reject bin summary.pptx`**: The Fail Bin Summary PPT. A deep-dive 16:9 presentation focusing exclusively on maps with specified Interface Bin (IB) fails (Excludes `FB9301` false positives), listing the physical X,Y defect coordinates.
+-   **`outputs/Final.xlsx`**: The canonical IOE workflow workbook containing `CATTS-cleaned`, `VID`, `WLA lots`, `VID to IOE&WLA`, `VID to WLA`, `WLA lots SDHMT`, and `AQUA class_7820` tabs.
+-   **`IOE chipping MRB summary_YYYYMMDD.pptx`**: The complete IOE executive presentation bundle with summary/disposition plus SDHMT, Class, and combined wafer-map slides.
+
+### 4. Step 3 and Step 4 Workbook Enrichment
+
+Current Step 3 and Step 4 behavior writes all downstream-ready data into `outputs/Final.xlsx`.
+
+Step 3 now writes these workflow tabs:
+- `CATTS-cleaned`
+- `VID`
+- `WLA lots`
+- `VID to IOE&WLA`
+- `VID to WLA`
+
+Step 3 also enriches `CATTS-cleaned` with these lookup columns:
+- `WLA lot`
+- `WLA wafer`
+- `WLA die index`
+
+Step 4 uses the Step 3 W-lot list to fetch XEUS SDHMT data and writes the result into `outputs/Final.xlsx` tab `WLA lots SDHMT`.
+
+Important Step 4 matching rule:
+- `CATTS-cleaned`.`WLA die index` is the lookup key.
+- Step 4 writes `SDHMT IB` and `SDHMT FB` back into `CATTS-cleaned` by exact `WLA die index` match.
+- The old `VISUAL_ID` to SDHMT lookup description is no longer correct for the IOE workflow.
 
 ### 5. AQUA Class Data Fetch
 
@@ -122,16 +145,18 @@ Current reusable entry points:
 
 Default workflow output:
 - `outputs/Final.xlsx` with tab `AQUA class_7820`
+- standalone cache workbook `outputs/AQUA class_7820.xlsx`
 
 How it works now:
 1. Read true VIDs from `outputs/Final.xlsx` tab `VID` in the workflow path.
-2. Create the AQUA HTTPS session using `utils/IntelChain.pem` as the CA bundle.
-3. Build the AQUA Class `7820` request in memory.
-4. Generate and poll the AQUA job.
-5. Execute using a UNC-style temporary path.
-6. If direct writeback fails, recover the server-side ZIP path from the AQUA job status message.
-7. Extract the temporary tab-delimited result.
-8. Write the final AQUA Class result into `outputs/Final.xlsx` tab `AQUA class_7820` in the workflow path.
+2. If `outputs/AQUA class_7820.xlsx` already exists and its `Visual_ID` set exactly matches the current `VID` sheet, reuse that workbook instead of pulling AQUA again.
+3. Otherwise create the AQUA HTTPS session using `utils/IntelChain.pem` as the CA bundle.
+4. Build the AQUA Class `7820` request in memory.
+5. Generate and poll the AQUA job.
+6. Execute using a UNC-style temporary path.
+7. If direct writeback fails, recover the server-side ZIP path from the AQUA job status message.
+8. Extract the temporary tab-delimited result.
+9. Write the final AQUA Class result into `outputs/Final.xlsx` tab `AQUA class_7820` and also save the standalone cache workbook `outputs/AQUA class_7820.xlsx`.
 
 The raw AQUA `.txt` file is treated as temporary working data and is not kept as the normal final deliverable.
 
@@ -184,6 +209,9 @@ Required PPT structure:
 Required wafer-map slide formatting:
 - Show X and Y coordinate axes on each wafer map.
 - Use readable integer tick spacing that adapts to the current IOE wafer-map bounds.
+- Use visible grey background die cells for the full IOE map geometry.
+- Render electrical results as center dots instead of full-cell fills.
+- SDHMT `FB1591` uses a red dot, Class `FB1594` uses a bright purple dot, good dies use a tint-green dot, and other bins remain background-only grey.
 
 Required fail metrics:
 - SDHMT `FB1591` whole-wafer and bottom-half fail counts
@@ -194,11 +222,15 @@ Bottom-half rule:
 - Y coordinate `0` or negative
 
 Disposition logic:
-- `test% = (total die quantity that has SDHMT or CLASS bin number) / 2200`
+- `test% = (total die quantity that has SDHMT or CLASS bin number) / 2400`
 - `test% >= 70%` and combined bottom-half fail `>= 40` -> `scrap`
 - `test% >= 70%` and combined bottom-half fail `< 40` -> `release`
 - `test% < 70%` and combined bottom-half fail `>= 40` -> `scrap`
 - `test% < 70%` and combined bottom-half fail `< 40` -> `Hold`
+
+Combined-map precedence rule:
+- If a die has both SDHMT and Class data, the combined map follows the Class result.
+- If the die has both fail types, the Class `FB1594` purple dot wins.
 
 MDK export rule:
 - For any wafer with `DISPO = scrap`, create `{LOT7_WID3} MDK_YYYYMMDD.csv`.

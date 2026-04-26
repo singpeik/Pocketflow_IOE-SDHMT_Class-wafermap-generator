@@ -20,6 +20,8 @@ from utils.aqua_client import (
     DEFAULT_AQUA_OUTPUT_PATH,
     fetch_aqua_class_7820_from_vid_csv,
     fetch_aqua_class_7820_from_workbook_vid_sheet,
+    load_cached_aqua_result_workbook,
+    save_aqua_result_workbook,
 )
 from generate_reject_summary import generate_reject_ppt
 import os
@@ -435,6 +437,9 @@ class FilterCATTSRawReportNode(Node):
                     f"Fake VID rows: {summary['fake_vid_rows']}\n"
                     f"True VID rows: {summary['true_vid_rows']}\n\n"
                     f"VID tab: {summary['vid_sheet_name']}\n"
+                    f"VID to IOE&WLA tab: {summary['vid_to_ioe_wla_sheet']} ({summary['vid_to_ioe_wla_rows']} rows)\n"
+                    f"VID to WLA tab: {summary['vid_to_wla_sheet']} ({summary['vid_to_wla_rows']} rows)\n"
+                    f"CATTS rows with WLA lookup: {summary['wla_lookup_matches']}\n"
                     f"Final workbook: {summary['final_workbook']}\n"
                     "Temporary filtered CATTS extract files were cleaned up automatically."
                 ),
@@ -470,7 +475,7 @@ class FetchSDHMTDataNode(Node):
         )
         print(
             f"Fetched {step4_summary['sdhmt_rows']} SDHMT rows and matched "
-            f"{step4_summary['matched_visual_ids']} CATTS Visual_ID values."
+            f"{step4_summary['matched_wla_die_indexes']} CATTS WLA die index values."
         )
         return cleaned_df, sdhmt_df, step4_summary
 
@@ -493,7 +498,7 @@ class FetchSDHMTDataNode(Node):
                     f"Final workbook: {step4_summary['final_workbook']}\n"
                     f"Updated sheet: {step4_summary['wla_sdhmt_sheet']}\n"
                     f"SDHMT rows: {step4_summary['sdhmt_rows']}\n"
-                    f"Matched CATTS Visual_ID rows: {step4_summary['matched_visual_ids']}"
+                    f"Matched CATTS WLA die index rows: {step4_summary['matched_wla_die_indexes']}"
                 ),
                 parent=root,
             )
@@ -517,11 +522,26 @@ class FetchClassDataNode(Node):
 
     def exec(self, prep_res):
         try:
-            result = fetch_aqua_class_7820_from_workbook_vid_sheet(
+            result = load_cached_aqua_result_workbook(
                 final_workbook_path=prep_res["final_workbook"],
+                cache_workbook_path=prep_res["aqua_output"],
                 vid_sheet_name=prep_res["vid_sheet"],
-                credentials_path=prep_res["aqua_credentials_path"],
+                cache_sheet_name=AQUA_CLASS_SHEET,
                 vid_limit=prep_res.get("class_vid_limit"),
+            )
+            if result is None:
+                result = fetch_aqua_class_7820_from_workbook_vid_sheet(
+                    final_workbook_path=prep_res["final_workbook"],
+                    vid_sheet_name=prep_res["vid_sheet"],
+                    credentials_path=prep_res["aqua_credentials_path"],
+                    vid_limit=prep_res.get("class_vid_limit"),
+                )
+                result["source"] = "aqua"
+
+            result["aqua_output"] = save_aqua_result_workbook(
+                result["result_df"],
+                output_path=prep_res["aqua_output"],
+                sheet_name=AQUA_CLASS_SHEET,
             )
             _, workbook_summary = apply_aqua_class_bins_to_final_workbook(
                 final_workbook_path=prep_res["final_workbook"],
@@ -532,7 +552,7 @@ class FetchClassDataNode(Node):
             result["matched_visual_ids"] = workbook_summary["matched_visual_ids"]
             result["aqua_sheet"] = workbook_summary["aqua_sheet"]
             print(
-                f"Fetched AQUA Class 7820 data for {result['vid_count']} true VID values into {result['final_workbook']} sheet {result['aqua_sheet']}."
+                f"Prepared AQUA Class 7820 data for {result['vid_count']} true VID values from {result.get('source', 'aqua')} into {result['final_workbook']} sheet {result['aqua_sheet']}."
             )
             return result
         except Exception as exc:
@@ -559,10 +579,12 @@ class FetchClassDataNode(Node):
             if exec_res.get("status") == "completed":
                 message = (
                     f"AQUA Class 7820 data fetch complete.\n\n"
+                    f"Source: {exec_res.get('source', 'aqua')}\n"
                     f"VID count: {exec_res['vid_count']}\n"
                     f"Row count: {exec_res['row_count']}\n"
                     f"Matched CATTS Visual_ID rows: {exec_res['matched_visual_ids']}\n"
                     f"AQUA sheet: {exec_res['aqua_sheet']}\n"
+                    f"Standalone workbook: {exec_res['aqua_output']}\n"
                     f"Final workbook: {exec_res['final_workbook']}"
                 )
             else:

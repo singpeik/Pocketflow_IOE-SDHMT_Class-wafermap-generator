@@ -6,7 +6,10 @@ from utils.aqua_client import (
     DEFAULT_AQUA_OUTPUT_PATH,
     fetch_aqua_class_7820_from_workbook_vid_sheet,
     fetch_aqua_class_7820_from_vid_csv,
+    load_cached_aqua_result_workbook,
+    save_aqua_result_workbook,
 )
+from utils.ioe_workflow import AQUA_CLASS_SHEET
 from utils.ioe_workflow import DEFAULT_FINAL_WORKBOOK, DEFAULT_VID_OUTPUT, VID_SHEET
 
 
@@ -57,16 +60,39 @@ def main():
             output_path=args.output,
             vid_limit=args.vid_limit,
         )
+        result["output_path"] = save_aqua_result_workbook(
+            result["result_df"],
+            output_path=args.output,
+            sheet_name=AQUA_CLASS_SHEET,
+        )
+        result["source"] = "aqua"
         source_desc = str(vid_csv_path)
     elif workbook_path.exists():
-        result = fetch_aqua_class_7820_from_workbook_vid_sheet(
+        result = load_cached_aqua_result_workbook(
             final_workbook_path=workbook_path,
+            cache_workbook_path=args.output,
             vid_sheet_name=args.vid_sheet,
-            credentials_path=args.credentials,
+            cache_sheet_name=AQUA_CLASS_SHEET,
             vid_limit=args.vid_limit,
         )
+        if result is None:
+            result = fetch_aqua_class_7820_from_workbook_vid_sheet(
+                final_workbook_path=workbook_path,
+                vid_sheet_name=args.vid_sheet,
+                credentials_path=args.credentials,
+                vid_limit=args.vid_limit,
+            )
+            result["source"] = "aqua"
+        else:
+            result["source"] = "cache"
+
         source_desc = f"{workbook_path} [{args.vid_sheet}]"
-        output_desc = str(workbook_path)
+        result["output_path"] = save_aqua_result_workbook(
+            result["result_df"],
+            output_path=args.output,
+            sheet_name=AQUA_CLASS_SHEET,
+        )
+        output_desc = result["output_path"]
     else:
         raise FileNotFoundError(
             f"Neither VID.csv nor workbook source is available. Looked for workbook: {workbook_path}"
@@ -78,6 +104,7 @@ def main():
     print(
         f"AQUA Class 7820 fetch completed for {result['vid_count']} VIDs. "
         f"Rows written: {result['row_count']}. "
+        f"Source type: {result.get('source', 'aqua')}. "
         f"Source: {source_desc}. "
         f"Workbook: {output_desc}"
     )

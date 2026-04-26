@@ -79,6 +79,13 @@ def main():
         default=None,
         help="Optional output path for the Step 6 IOE chipping MRB summary PPT",
     )
+    parser.add_argument(
+        "--stop-after-step",
+        type=int,
+        choices=[4, 5, 6],
+        default=6,
+        help="Optionally stop the IOE workflow after Step 4, 5, or 6",
+    )
     args = parser.parse_args()
 
     shared = {
@@ -94,7 +101,7 @@ def main():
     }
 
     print("Starting IOE intake workflow...")
-    flow = create_ioe_flow()
+    flow = create_ioe_flow(stop_after_step=args.stop_after_step)
 
     params = {
         "ioe_map_source": args.ioe_map_source,
@@ -124,12 +131,18 @@ def main():
         class_status = class_summary.get("status") if isinstance(class_summary, dict) else "not-run"
         mrb_output = step6_summary.get("output_ppt") if isinstance(step6_summary, dict) else "not-generated"
         wafer_label = ", ".join(summary.get("lot7_wid3_values", []))
+        stop_suffix = ""
+        if args.stop_after_step == 4:
+            stop_suffix = " Workflow stopped after Step 4 by request."
+        elif args.stop_after_step == 5:
+            stop_suffix = " Workflow stopped after Step 5 by request."
         print(
             f"Workflow finished successfully for {wafer_label}. "
             f"Final workbook saved to {summary['final_workbook']}, "
             f"SDHMT sheet: {step4_summary['wla_sdhmt_sheet']}, "
             f"AQUA Class fetch status: {class_status}, "
-            f"MRB summary PPT: {mrb_output}"
+            f"MRB summary PPT: {mrb_output}."
+            f"{stop_suffix}"
         )
         return shared.get("final_cleansed_df")
 

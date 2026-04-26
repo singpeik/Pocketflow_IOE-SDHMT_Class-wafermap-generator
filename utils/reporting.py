@@ -14,7 +14,13 @@ from utils.ioe_workflow import add_date_stamp_to_path
 
 COLORS = ['yellow', 'orange', 'plum', 'cyan', 'pink', 'lightblue', 'gold', 'salmon', 'tan', 'khaki', 'coral', 'lightgrey', 'thistle']
 IOE_DIE_MARKER_SIZE = 100
-CLASS_FAIL_COLOR = '#B57EDC'
+IOE_DIE_DOT_MARKER_SIZE = 14
+IOE_DIE_FAIL_DOT_MARKER_SIZE = 22
+IOE_BACKGROUND_CELL_COLOR = '#D0D0D0'
+IOE_BACKGROUND_EDGE_COLOR = '#A8A8A8'
+CLASS_FAIL_COLOR = '#A855F7'
+SDHMT_FAIL_COLOR = '#F4A6A6'
+BIN1_DOT_COLOR = '#98FB98'
 
 def generate_lot_level_rollup(wafer_path, lot_path):
     print(f'Reading {wafer_path} for lot_level_rollup...')
@@ -426,6 +432,24 @@ def _is_good_die(ib_value=None, fb_value=None):
     return parent_ib == 1
 
 
+def _is_sdhmt_tested(row):
+    sdhmt_ib = _coerce_bin_value(row.get('SDHMT IB'))
+    return sdhmt_ib is not None and sdhmt_ib != 6
+
+
+def _is_class_tested(row):
+    class_ib = _coerce_bin_value(row.get('Class IB'))
+    return class_ib is not None
+
+
+def _is_combined_fail(row):
+    if _is_class_tested(row):
+        return _coerce_bin_value(row.get('Class FB')) == 1594
+    if _is_sdhmt_tested(row):
+        return _coerce_bin_value(row.get('SDHMT FB')) == 1591
+    return False
+
+
 def _is_bottom_half(y_value):
     if pd.isna(y_value):
         return False
@@ -445,6 +469,33 @@ def _parse_dieindex_y(intel_die_index):
         return None
 
 
+def _parse_dieindex_coordinates(intel_die_index):
+    raw_value = str(intel_die_index or '').strip()
+    if not raw_value:
+        return (None, None)
+
+    parts = raw_value.split('_')
+    if len(parts) < 3:
+        return (None, None)
+
+    try:
+        return int(parts[-2]), int(parts[-1])
+    except ValueError:
+        return (None, None)
+
+
+def _resolve_plot_coordinates(row):
+    x_value = row.get('X_LOCATION')
+    y_value = row.get('Y_LOCATION')
+    if pd.notna(x_value) and pd.notna(y_value):
+        return int(x_value), int(y_value)
+
+    dieindex_x, dieindex_y = _parse_dieindex_coordinates(row.get('INTEL_DIE_INDEX'))
+    if dieindex_x is None or dieindex_y is None:
+        return (None, None)
+    return dieindex_x, dieindex_y
+
+
 def _select_axis_tick_step(axis_span):
     if axis_span <= 0:
         return 1
@@ -459,7 +510,17 @@ def _select_axis_tick_step(axis_span):
 def _setup_ioe_map_axes(ax, active_dies, title):
     xs = [x for x, _ in active_dies]
     ys = [y for _, y in active_dies]
-    ax.scatter(xs, ys, color='#F2F2F2', marker='s', s=IOE_DIE_MARKER_SIZE, edgecolor='white', alpha=0.9, zorder=1)
+    ax.scatter(
+        xs,
+        ys,
+        color=IOE_BACKGROUND_CELL_COLOR,
+        marker='s',
+        s=IOE_DIE_MARKER_SIZE,
+        edgecolor=IOE_BACKGROUND_EDGE_COLOR,
+        linewidths=0.35,
+        alpha=0.98,
+        zorder=1,
+    )
 
     min_x, max_x = min(xs), max(xs)
     min_y, max_y = min(ys), max(ys)
@@ -484,30 +545,22 @@ def _sdhmt_map_style(row):
     fail_value = _coerce_bin_value(row.get('SDHMT FB'))
     good_ib = _coerce_bin_value(row.get('SDHMT IB'))
     good_fb = _coerce_bin_value(row.get('SDHMT FB'))
-    has_any = any(
-        _coerce_bin_value(row.get(column_name)) is not None
-        for column_name in ['SDHMT IB', 'SDHMT FB']
-    )
     if fail_value == 1591:
-        return '#F4A6A6'
+        return SDHMT_FAIL_COLOR
     if _is_good_die(good_ib, good_fb):
-        return '#98FB98'
-    return '#D3D3D3' if has_any else '#D3D3D3'
+        return BIN1_DOT_COLOR
+    return None
 
 
 def _class_map_style(row):
     fail_value = _coerce_bin_value(row.get('Class FB'))
     good_ib = _coerce_bin_value(row.get('Class IB'))
     good_fb = _coerce_bin_value(row.get('Class FB'))
-    has_any = any(
-        _coerce_bin_value(row.get(column_name)) is not None
-        for column_name in ['Class IB', 'Class FB']
-    )
     if fail_value == 1594:
         return CLASS_FAIL_COLOR
     if _is_good_die(good_ib, good_fb):
-        return '#98FB98'
-    return '#D3D3D3' if has_any else '#D3D3D3'
+        return BIN1_DOT_COLOR
+    return None
 
 
 def _combined_style(row):
@@ -516,20 +569,20 @@ def _combined_style(row):
     sdhmt_fb = _coerce_bin_value(row.get('SDHMT FB'))
     sdhmt_ib = _coerce_bin_value(row.get('SDHMT IB'))
 
-    if class_fb == 1594:
-        return CLASS_FAIL_COLOR
-    if sdhmt_fb == 1591:
-        return '#F4A6A6'
+    if _is_class_tested(row):
+        if class_fb == 1594:
+            return CLASS_FAIL_COLOR
+        if _is_good_die(class_ib, class_fb):
+            return BIN1_DOT_COLOR
+        return None
 
-    if _is_good_die(class_ib, class_fb) or _is_good_die(sdhmt_ib, sdhmt_fb):
-        return '#98FB98'
+    if _is_sdhmt_tested(row):
+        if sdhmt_fb == 1591:
+            return SDHMT_FAIL_COLOR
+        if _is_good_die(sdhmt_ib, sdhmt_fb):
+            return BIN1_DOT_COLOR
+        return None
 
-    has_any_bin = any(
-        _coerce_bin_value(row.get(column_name)) is not None
-        for column_name in ['SDHMT IB', 'SDHMT FB', 'Class IB', 'Class FB']
-    )
-    if has_any_bin:
-        return '#D3D3D3'
     return None
 
 
@@ -538,16 +591,23 @@ def _draw_ioe_map(fig_name, active_dies, wafer_df, title, style_resolver):
     _setup_ioe_map_axes(ax, active_dies, title)
 
     for _, row in wafer_df.iterrows():
-        x = row.get('X_LOCATION')
-        y = row.get('Y_LOCATION')
+        x, y = _resolve_plot_coordinates(row)
         fill_color = style_resolver(row)
-        if pd.isna(x) or pd.isna(y) or fill_color is None:
+        if x is None or y is None or fill_color is None:
             continue
 
-        x = int(x)
-        y = int(y)
-
-        ax.scatter([x], [y], color=fill_color, marker='s', s=IOE_DIE_MARKER_SIZE, edgecolor='white', linewidths=0.5, zorder=2, alpha=0.98)
+        is_fail_color = fill_color in {CLASS_FAIL_COLOR, SDHMT_FAIL_COLOR}
+        ax.scatter(
+            [x],
+            [y],
+            color=fill_color,
+            marker='o',
+            s=IOE_DIE_FAIL_DOT_MARKER_SIZE if is_fail_color else IOE_DIE_DOT_MARKER_SIZE,
+            edgecolor='#555555' if is_fail_color else '#1F1F1F',
+            linewidths=0.4 if is_fail_color else 0.3,
+            zorder=3 if is_fail_color else 2,
+            alpha=0.99,
+        )
 
     plt.tight_layout(pad=0.15)
     plt.savefig(fig_name, dpi=180, bbox_inches='tight', pad_inches=0.05)
@@ -559,16 +619,23 @@ def _draw_ioe_combined_map(fig_name, active_dies, wafer_df, title):
     _setup_ioe_map_axes(ax, active_dies, title)
 
     for _, row in wafer_df.iterrows():
-        x = row.get('X_LOCATION')
-        y = row.get('Y_LOCATION')
+        x, y = _resolve_plot_coordinates(row)
         fill_color = _combined_style(row)
-        if pd.isna(x) or pd.isna(y) or fill_color is None:
+        if x is None or y is None or fill_color is None:
             continue
 
-        x = int(x)
-        y = int(y)
-
-        ax.scatter([x], [y], color=fill_color, marker='s', s=IOE_DIE_MARKER_SIZE, edgecolor='white', linewidths=0.5, zorder=2, alpha=0.98)
+        is_fail_color = fill_color in {CLASS_FAIL_COLOR, SDHMT_FAIL_COLOR}
+        ax.scatter(
+            [x],
+            [y],
+            color=fill_color,
+            marker='o',
+            s=IOE_DIE_FAIL_DOT_MARKER_SIZE if is_fail_color else IOE_DIE_DOT_MARKER_SIZE,
+            edgecolor='#555555' if is_fail_color else '#1F1F1F',
+            linewidths=0.4 if is_fail_color else 0.3,
+            zorder=3 if is_fail_color else 2,
+            alpha=0.99,
+        )
 
     plt.tight_layout(pad=0.15)
     plt.savefig(fig_name, dpi=180, bbox_inches='tight', pad_inches=0.05)
@@ -585,8 +652,14 @@ def _add_map_legend(slide, title, items, left=Inches(10.7), top=Inches(1.55), wi
             run.font.bold = True
 
     current_top = top + Inches(0.5)
-    for label, hex_color in items:
-        shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, left, current_top, Inches(0.28), Inches(0.22))
+    for item in items:
+        if len(item) == 3:
+            label, hex_color, swatch_shape = item
+        else:
+            label, hex_color = item
+            swatch_shape = MSO_SHAPE.RECTANGLE
+
+        shape = slide.shapes.add_shape(swatch_shape, left, current_top, Inches(0.28), Inches(0.22))
         shape.fill.solid()
         shape.fill.fore_color.rgb = RGBColor.from_string(hex_color.replace('#', ''))
         shape.line.color.rgb = RGBColor(120, 120, 120)
@@ -610,12 +683,17 @@ def _count_fails(wafer_df, column_name, target_value):
 def _build_step6_summary_row(lot7_wid3, wafer_df):
     sdhmt_whole, sdhmt_bottom = _count_fails(wafer_df, 'SDHMT FB', 1591)
     class_whole, class_bottom = _count_fails(wafer_df, 'Class FB', 1594)
-    combined_whole = sdhmt_whole + class_whole
-    combined_bottom = sdhmt_bottom + class_bottom
+    combined_mask = wafer_df.apply(_is_combined_fail, axis=1)
+    bottom_mask = wafer_df['Y_LOCATION'].apply(_is_bottom_half)
+    combined_whole = int(combined_mask.sum())
+    combined_bottom = int((combined_mask & bottom_mask).sum())
 
-    tested_mask = wafer_df[['SDHMT IB', 'SDHMT FB', 'Class IB', 'Class FB']].notna().any(axis=1)
+    tested_mask = wafer_df.apply(
+        lambda row: _is_sdhmt_tested(row) or _is_class_tested(row),
+        axis=1,
+    )
     tested_count = int(tested_mask.sum())
-    test_rate = tested_count / 2200.0
+    test_rate = tested_count / 2400.0
 
     if combined_bottom >= 40:
         dispo = 'scrap'
@@ -712,7 +790,7 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
     title_slide = prs.slides.add_slide(prs.slide_layouts[0])
     title_slide.shapes.title.text = 'IOE chipping MRB summary'
     title_slide.placeholders[1].text = (
-        f'Generated by PocketFlow on {today_str}\n'
+        f'Report generated by PocketFlow as of {today_str}\n'
         'PocketFlow Author: Yang1. Xiang\n\n'
         'Scope:\n'
         '1. Summary disposition table\n'
@@ -730,7 +808,7 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         for run in paragraph.runs:
             run.font.size = Pt(22)
 
-    _add_df_to_slide(
+    summary_links = _add_df_to_slide(
         slide,
         summary_df,
         title=None,
@@ -739,8 +817,11 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         width=Inches(12.9),
         height=Inches(4.9),
         font_size=Pt(14),
+        link_col='LOT7_WID3',
         row_style_fn=_summary_row_style,
     )
+
+    wafer_target_slides = {}
 
     for lot7_wid3, wafer_df in wafer_groups:
         sdhmt_whole, sdhmt_bottom = _count_fails(wafer_df, 'SDHMT FB', 1591)
@@ -757,6 +838,7 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         _draw_ioe_combined_map(str(combo_fig), active_dies, wafer_df, f'{lot7_wid3} Combined Map')
 
         slide1 = prs.slides.add_slide(prs.slide_layouts[5])
+        wafer_target_slides[lot7_wid3] = slide1
         slide1.shapes.title.text = f'IOE {lot7_wid3} SDHMT result'
         for paragraph in slide1.shapes.title.text_frame.paragraphs:
             for run in paragraph.runs:
@@ -765,7 +847,7 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         _add_map_legend(
             slide1,
             'Legend',
-            [('FB1591 fail', '#F4A6A6'), ('Bin1', '#98FB98'), ('Other bins', '#D3D3D3')],
+            [('FB1591 fail dot', SDHMT_FAIL_COLOR, MSO_SHAPE.OVAL), ('Bin1 dot', BIN1_DOT_COLOR, MSO_SHAPE.OVAL), ('Other bins / untested cell', '#D3D3D3')],
             left=Inches(10.1),
             top=Inches(2.2),
             width=Inches(2.5),
@@ -788,7 +870,7 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         _add_map_legend(
             slide2,
             'Legend',
-            [('FB1594 fail', CLASS_FAIL_COLOR), ('Bin1', '#98FB98'), ('Other bins', '#D3D3D3')],
+            [('FB1594 fail dot', CLASS_FAIL_COLOR, MSO_SHAPE.OVAL), ('Bin1 dot', BIN1_DOT_COLOR, MSO_SHAPE.OVAL), ('Other bins / untested cell', '#D3D3D3')],
             left=Inches(10.1),
             top=Inches(2.2),
             width=Inches(2.5),
@@ -811,7 +893,7 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         _add_map_legend(
             slide3,
             'Legend',
-            [('SDHMT FB1591', '#F4A6A6'), ('Class FB1594', CLASS_FAIL_COLOR), ('Bin1', '#98FB98'), ('Other bins', '#D3D3D3')],
+            [('SDHMT FB1591 dot', SDHMT_FAIL_COLOR, MSO_SHAPE.OVAL), ('Class FB1594 dot', CLASS_FAIL_COLOR, MSO_SHAPE.OVAL), ('Bin1 dot', BIN1_DOT_COLOR, MSO_SHAPE.OVAL), ('Other bins / untested cell', '#D3D3D3')],
             left=Inches(10.1),
             top=Inches(2.0),
             width=Inches(2.55),
@@ -828,6 +910,15 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         for fig_path in [sdhmt_fb_fig, class_fb_fig, combo_fig]:
             if fig_path.exists():
                 fig_path.unlink()
+
+    for lot7_wid3, run in summary_links.items():
+        target_slide = wafer_target_slides.get(lot7_wid3)
+        if target_slide is None:
+            continue
+        add_internal_link(run, slide, target_slide)
+        run.font.underline = True
+        if run.font.color.rgb is None:
+            run.font.color.rgb = RGBColor(0, 0, 255)
 
     prs.save(output_ppt)
     return {
