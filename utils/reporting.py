@@ -819,7 +819,7 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         top=Inches(1.1),
         width=Inches(12.9),
         height=Inches(4.9),
-        font_size=Pt(14),
+        font_size=Pt(12),
         link_col='LOT7_WID3',
         row_style_fn=_summary_row_style,
     )
@@ -920,8 +920,7 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
             continue
         add_internal_link(run, slide, target_slide)
         run.font.underline = True
-        if run.font.color.rgb is None:
-            run.font.color.rgb = RGBColor(0, 0, 255)
+        run.font.color.rgb = RGBColor(0, 0, 255)
 
     prs.save(output_ppt)
     return {
