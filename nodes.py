@@ -347,6 +347,7 @@ class GenerateRejectSummaryNode(Node):
 
 class GenerateIOEWaferMapNode(Node):
     def prep(self, shared):
+        print("[Step 1/6] Generating IOE wafer map...")
         return {
             "source_path": self.params.get("ioe_map_source"),
             "output_path": self.params.get("ioe_map_output"),
@@ -372,6 +373,7 @@ class GenerateIOEWaferMapNode(Node):
 
 class CollectIOEInputsNode(Node):
     def prep(self, shared):
+        print("[Step 2/6] Waiting for wafer selection and CATTS raw report input...")
         return self.params.get("raw_report_initial_dir")
 
     def exec(self, initial_dir):
@@ -389,6 +391,7 @@ class CollectIOEInputsNode(Node):
 
 class FilterCATTSRawReportNode(Node):
     def prep(self, shared):
+        print("[Step 3/6] Filtering CATTS raw report...")
         selection = shared.get("selected_wafer") or {}
         return {
             "raw_report_path": selection.get("raw_report_path"),
@@ -459,6 +462,7 @@ class FilterCATTSRawReportNode(Node):
 
 class FetchSDHMTDataNode(Node):
     def prep(self, shared):
+        print("[Step 4/6] Fetching SDHMT data via PyUber...")
         return {
             "summary": shared.get("filtered_catts_raw_summary") or {},
             "config_path": self.params.get("config_path", "config.yaml"),
@@ -511,6 +515,7 @@ class FetchSDHMTDataNode(Node):
 
 class FetchClassDataNode(Node):
     def prep(self, shared):
+        print("[Step 5/6] Fetching AQUA Class 7820 data...")
         summary = shared.get("filtered_catts_raw_summary") or {}
         return {
             "vid_sheet": summary.get("vid_sheet") or VID_SHEET,
@@ -605,6 +610,7 @@ class FetchClassDataNode(Node):
 
 class GenerateIOEMRBReportNode(Node):
     def prep(self, shared):
+        print("[Step 6/6] Generating IOE MRB summary PPT...")
         summary = shared.get("filtered_catts_raw_summary") or {}
         output_dir = self.params.get("output_dir", ".")
         default_ppt_output = add_date_stamp_to_path(
