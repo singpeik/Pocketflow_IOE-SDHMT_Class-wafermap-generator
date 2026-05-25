@@ -11,7 +11,7 @@ from utils.pyuber_client import execute_query
 from utils.data_wrangling import wrangle_results
 
 DEFAULT_IOE_WAFER_MAP_SOURCE = Path(
-    r"C:\Users\xiangy1\OneDrive - Intel Corporation\Desktop\.code\IOE MRB\IOE wafer map file.xlsx"
+    r"C:\Users\singpeik\OneDrive - Intel Corporation\Desktop\domain-knowledge\wafer-map\IOE wafer map file.xlsx"
 )
 
 

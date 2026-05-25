@@ -674,6 +674,8 @@ def _add_map_legend(slide, title, items, left=Inches(10.7), top=Inches(1.55), wi
 
 
 def _count_fails(wafer_df, column_name, target_value):
+    if column_name not in wafer_df.columns:
+        return 0, 0
     values = wafer_df[column_name].apply(_coerce_bin_value)
     whole = int((values == target_value).sum())
     bottom = int(((values == target_value) & wafer_df['Y_LOCATION'].apply(_is_bottom_half)).sum())

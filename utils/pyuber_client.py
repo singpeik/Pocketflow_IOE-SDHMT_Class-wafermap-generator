@@ -17,8 +17,40 @@ def execute_query(query: str, datasource: str) -> list:
         print(f"[MOCK] Connecting to {datasource}")
         print(f"[MOCK] Executing: {query}")
         return [
-            {"id": 1, "name": "Mock Data 1", "value": 100},
-            {"id": 2, "name": "Mock Data 2", "value": 200}
+            {
+                "lot": "W521101A",
+                "operation": "197254",
+                "devrevstep": "D8P1JAFH0",
+                "test_end_date": "2024-05-01 10:00:00",
+                "session_latest_flag": "Y",
+                "device_latest_flag": "Y",
+                "program_name": "MOCK_PROGRAM",
+                "wafer_id": "102",
+                "sort_lot": "W521101A",
+                "wafer_scribe": "W521101A0102",
+                "sort_wafer_id": "102",
+                "sort_x": 0,
+                "sort_y": 1,
+                "interface_bin": 1,
+                "functional_bin": 1,
+            },
+            {
+                "lot": "W521101A",
+                "operation": "197254",
+                "devrevstep": "D8P1JAFH0",
+                "test_end_date": "2024-05-01 10:00:00",
+                "session_latest_flag": "Y",
+                "device_latest_flag": "Y",
+                "program_name": "MOCK_PROGRAM",
+                "wafer_id": "102",
+                "sort_lot": "W521101A",
+                "wafer_scribe": "W521101A0102",
+                "sort_wafer_id": "102",
+                "sort_x": 1,
+                "sort_y": 2,
+                "interface_bin": 2,
+                "functional_bin": 2,
+            },
         ]
 
     try:
