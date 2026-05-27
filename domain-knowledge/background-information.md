@@ -72,7 +72,17 @@ Goal:
 
 Expected UI behavior:
 - Pop up a second window with the instruction:
-  - `Go to CATTS-->Query-->lot to unit integration-->make sure input ACW 2 operaitons-->download raw excel report-->upload into App`
+  - Step 2 BKM (required sequence):
+    1. Go to CATTS -> Extended report -> MRB PRT Data extract reports -> QueryUnitData_UsingWafer.
+    2. Input the IOE wafers with normalized Lot7_WID3 values.
+    3. Download all IOE wafer die-index results.
+    4. Go to CATTS -> Query -> lot to unit integration.
+    5. Input all IOE die indexes from step 1.
+    6. Select/type ACW and manually include exactly 2 operations: 852060 and 216365.
+    7. Download the CATTS raw Excel report and upload it into the app.
+
+Important BKM note:
+- Users who skip the die-index report step or miss ACW operations 852060/216365 can download the wrong CATTS raw report.
 
 Expected app behavior:
 - After showing the instruction, allow the user to browse for and upload the CATTS raw Excel report.

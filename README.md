@@ -1,5 +1,7 @@
 # PyUber Automated Data Analysis & Wafer Map Reporting Pipeline
 
+> IMPORTANT: You must follow the Step 2 CATTS report download BKM exactly, otherwise the CATTS raw report may miss critical WLA lot/wafer/die fields required for SDHMT data pull in Step 3 and Step 4.
+
 This application automates the process of querying Intel manufacturing data using `PyUber`, aggregating results from multiple data sources, computing Lot and Wafer level dimensional rollups, generating dynamic Wafer Heatmaps, and producing automated comprehensive PowerPoint reporting deliverables.
 
 ## Features
@@ -71,14 +73,30 @@ Normalization behavior:
     - Example: `C525Y9K0_102` becomes `C525Y9K_102`
 - If multiple wafers are pasted, the workflow normalizes every value and filters CATTS rows against the full normalized wafer list.
 
-### 2. Enter Filters in GUI
+### 2. Step 2 CATTS Download BKM (Critical)
+
+To avoid downloading the wrong CATTS raw report, follow this exact two-step method:
+
+1. In CATTS, go to `Extended report` -> `MRB PRT Data extract reports` -> `QueryUnitData_UsingWafer`.
+2. Input the target IOE wafers as normalized `Lot7_WID3` values.
+3. Download the IOE die-index report for all selected wafers.
+4. In CATTS, go to `Query` -> `lot to unit integration`.
+5. Input all IOE die indexes from the die-index report.
+6. Manually select/type `ACW` and include exactly these two operations: `852060` and `216365`.
+7. Download the CATTS raw Excel report and upload that file into the app.
+
+Important:
+- If step 1 is skipped, users can miss die indexes and produce incomplete ULT/CATTS raw data.
+- If ACW operations are not explicitly set to `852060` and `216365`, the wrong report content may be downloaded.
+
+### 3. Enter Filters in GUI
 A pop-up window will appear asking for parameters:
 -   **Lot IDs**: Enter a list of Lot IDs you want to query (one lot per line, supporting paste from Excel).
 -   **Products**: Enter your product BOM identifier (e.g. `%8P%` or specific code like `8PXJ`).
 -   **Time Window**: Select either a rolling lookback period (e.g. last 600 days) or click "Specific Range" to define MM-DD-YYYY dates.
 -   **Click "Run Analysis"** to start the pipeline data fetch from the server.
 
-### 3. Handle Any Missing Maps (New Feature!)
+### 4. Handle Any Missing Maps (New Feature!)
 After querying the data, the tool scans the payload for the specific `DEVREVSTEP` BOM 4-digit product identifier (e.g., `8PXJ` or `8FCM`). 
 If a product map does **not** already exist in the local library (`all_product_maps.json`):
 1. A warning prompt will pop up alerting you that the geometry is missing.
@@ -86,7 +104,7 @@ If a product map does **not** already exist in the local library (`all_product_m
 3. Close the instruction prompt and the Native File Browser will appear.
 4. Select that downloaded `example-map file` (e.g. `.xlsx` or `.csv`). The application will then dynamically learn the shape of the new wafer map directly from the uploaded file and automatically add it permanently to the library for flawless future runs without asking you again!
 
-### 4. Generated Artifacts
+### 5. Generated Artifacts
 The application pipeline ultimately generates the following final deliverables directly in your current directory:
 -   **`SDHMT die level data.csv`**: The raw database extraction mapped flatly.
 -   **`wafer level rollup.xlsx`**: IB and FB pivots broken out strictly by Wafer bounds.

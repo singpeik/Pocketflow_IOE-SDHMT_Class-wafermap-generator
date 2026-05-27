@@ -379,40 +379,69 @@ def _align_columns(df, ordered_columns):
     return aligned
 
 
+def _load_existing_ioe_wafer_map(target_path):
+    if not target_path.exists():
+        return None
+
+    payload = json.loads(target_path.read_text(encoding="utf-8"))
+    active_dies = payload.get("active_dies") or []
+    normalized_active_dies = []
+    for die in active_dies:
+        if not isinstance(die, (list, tuple)) or len(die) != 2:
+            continue
+        x_val, y_val = die
+        try:
+            normalized_active_dies.append([int(x_val), int(y_val)])
+        except (TypeError, ValueError):
+            continue
+
+    payload["map_name"] = payload.get("map_name") or "IOE"
+    payload["source_file"] = payload.get("source_file") or str(target_path)
+    payload["active_dies"] = normalized_active_dies
+    payload["active_die_count"] = len(normalized_active_dies)
+    payload["wafer_count"] = int(payload.get("wafer_count") or 0)
+    return payload
+
+
 def build_ioe_wafer_map(source_path=None, output_path=None, all_maps_path=None):
     source = Path(source_path or DEFAULT_IOE_WAFER_MAP_SOURCE)
     target = Path(output_path or DEFAULT_IOE_WAFER_MAP_OUTPUT)
     all_maps_target = Path(all_maps_path or DEFAULT_ALL_PRODUCT_MAPS_OUTPUT)
 
-    if not source.exists():
-        raise FileNotFoundError(f"IOE wafer map source file not found: {source}")
+    if source.exists():
+        df = pd.read_excel(source)
 
-    df = pd.read_excel(source)
+        wafer_col = _find_column(df, ["FAB_WAFER", "WAFER", "WAFER_ID"], fallback_index=1)
+        x_col = _find_column(df, ["X_LOCATION", "X", "DIE_X"], fallback_index=2)
+        y_col = _find_column(df, ["Y_LOCATION", "Y", "DIE_Y"], fallback_index=3)
 
-    wafer_col = _find_column(df, ["FAB_WAFER", "WAFER", "WAFER_ID"], fallback_index=1)
-    x_col = _find_column(df, ["X_LOCATION", "X", "DIE_X"], fallback_index=2)
-    y_col = _find_column(df, ["Y_LOCATION", "Y", "DIE_Y"], fallback_index=3)
+        working = df[[wafer_col, x_col, y_col]].copy()
+        working.columns = ["FAB_WAFER", "X_LOCATION", "Y_LOCATION"]
+        working["X_LOCATION"] = pd.to_numeric(working["X_LOCATION"], errors="coerce")
+        working["Y_LOCATION"] = pd.to_numeric(working["Y_LOCATION"], errors="coerce")
+        working = working.dropna(subset=["X_LOCATION", "Y_LOCATION"])
+        working["X_LOCATION"] = working["X_LOCATION"].astype(int)
+        working["Y_LOCATION"] = working["Y_LOCATION"].astype(int)
 
-    working = df[[wafer_col, x_col, y_col]].copy()
-    working.columns = ["FAB_WAFER", "X_LOCATION", "Y_LOCATION"]
-    working["X_LOCATION"] = pd.to_numeric(working["X_LOCATION"], errors="coerce")
-    working["Y_LOCATION"] = pd.to_numeric(working["Y_LOCATION"], errors="coerce")
-    working = working.dropna(subset=["X_LOCATION", "Y_LOCATION"])
-    working["X_LOCATION"] = working["X_LOCATION"].astype(int)
-    working["Y_LOCATION"] = working["Y_LOCATION"].astype(int)
+        active_dies = sorted(
+            {(int(row.X_LOCATION), int(row.Y_LOCATION)) for row in working.itertuples()},
+            key=lambda item: (item[1], item[0]),
+        )
 
-    active_dies = sorted(
-        {(int(row.X_LOCATION), int(row.Y_LOCATION)) for row in working.itertuples()},
-        key=lambda item: (item[1], item[0]),
-    )
-
-    payload = {
-        "map_name": "IOE",
-        "source_file": str(source),
-        "wafer_count": int(working["FAB_WAFER"].nunique()),
-        "active_die_count": len(active_dies),
-        "active_dies": [[x, y] for x, y in active_dies],
-    }
+        payload = {
+            "map_name": "IOE",
+            "source_file": str(source),
+            "wafer_count": int(working["FAB_WAFER"].nunique()),
+            "active_die_count": len(active_dies),
+            "active_dies": [[x, y] for x, y in active_dies],
+        }
+    else:
+        payload = _load_existing_ioe_wafer_map(target)
+        if payload is None:
+            raise FileNotFoundError(
+                f"IOE wafer map source file not found: {source}. "
+                f"Also could not find existing IOE map JSON at: {target}"
+            )
 
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -496,7 +525,14 @@ def collect_ioe_user_inputs(initial_dir=None):
 
     messagebox.showinfo(
         "CATTS Raw Report",
-        "Go to CATTS-->Query-->lot to unit integration-->make sure input ACW 2 operaitons-->download raw excel report-->upload into App",
+        (
+            "1. Go to CATTS --> Extended report --> MRB PRT Data extract reports --> "
+            "QueryUnitData_UsingWafer --> input the IOE wafers with Lot7_WID3 --> "
+            "download all IOE wafers die index report to get every IOE die index for accurate ULT data pull.\n\n"
+            "2. Go to CATTS --> Query --> lot to unit integration --> input all IOE die index from step 1 --> "
+            "make sure to select and manually type ACW with 2 operations: 852060 and 216365 --> "
+            "download raw Excel report, then upload it into this app."
+        ),
         parent=root,
     )
 

@@ -17,6 +17,12 @@
    - Accept single-wafer and multi-wafer paste input from Excel.
    - Accept values separated by newline, tab, space, comma, or semicolon.
    - Normalize both `Lot7_WID3` and `Lot8_WID3` user input into `Lot7_WID3` before filtering.
+    - Enforce the Step 2 CATTS download BKM before file upload:
+       - CATTS `Extended report` -> `MRB PRT Data extract reports` -> `QueryUnitData_UsingWafer` with selected `Lot7_WID3` values.
+       - Download the IOE die-index report first.
+       - CATTS `Query` -> `lot to unit integration` using those die indexes.
+       - Manually set `ACW` operations to exactly `852060` and `216365`.
+       - Download that CATTS raw Excel report and upload it into the app.
    - Prompt the user to upload the CATTS raw report after manual CATTS steps.
    - Filter the CATTS raw report to the selected wafer.
    - Enforce wafer ID normalization as a required parsing rule. I also fixed one real parsing bug in `ioe_workflow.py`: wafer IDs read from Excel as values like `17.0` are now normalized to `017` instead of `170`. That was the reason the first real test returned zero filtered rows.
@@ -141,7 +147,7 @@ Workflow: A linear intake pipeline that prepares the IOE geometry first, guides 
 ### Flow high-level Design:
 
 1. **Generate IOE Wafer Map Node**: Reads the 25-wafer IOE wafer-map workbook, unions active X/Y coordinates across wafers, and writes the reusable IOE base map into JSON.
-2. **Collect IOE Inputs Node**: Pops up the Step 1 prompt for an IOE wafer list, accepts `Lot7_WID3` or `Lot8_WID3` input, supports Excel-column paste, normalizes the selection into `Lot7_WID3`, then shows the Step 2 CATTS instruction window and lets the user upload the CATTS raw Excel report.
+2. **Collect IOE Inputs Node**: Pops up the Step 1 prompt for an IOE wafer list, accepts `Lot7_WID3` or `Lot8_WID3` input, supports Excel-column paste, normalizes the selection into `Lot7_WID3`, then shows the Step 2 CATTS BKM instruction window with the exact two-step path (`QueryUnitData_UsingWafer` first, then `lot to unit integration` with ACW operations `852060` and `216365`) before allowing CATTS raw Excel upload.
 3. **Filter CATTS Raw Report Node**: Filters the uploaded CATTS raw report to the selected normalized `Lot7_WID3` list, writes `outputs/Final.xlsx`, stores the true VID list in the `VID` tab, builds `VID to IOE&WLA` and `VID to WLA`, enriches `CATTS-cleaned` with `WLA lot`, `WLA wafer`, and `WLA die index`, collects W lot7% values from `LOT_AT_216365` and `LOT_AT_852060`, and saves the Step 3 artifacts.
 4. **Fetch SDHMT Data Node**: Executes the XEUS SDHMT query using the derived W lot7% list, creates `WLA die index`, appends the `WLA lots SDHMT` tab to `outputs/Final.xlsx`, and fills `SDHMT IB` and `SDHMT FB` back into `CATTS-cleaned` by exact `WLA die index` match.
 5. **Fetch Class Data Node**: Uses `outputs/Final.xlsx` tab `VID` as the true-VID input list for AQUA API Class `7820` fetch. This step must use the local AQUA credentials YAML file, may reuse `outputs/AQUA class_7820.xlsx` only when its `Visual_ID` set exactly matches the current `VID` sheet, must write the returned data into `outputs/Final.xlsx` tab `AQUA class_7820`, must refresh the standalone cache workbook, must write `Class IB` and `Class FB` back into `outputs/Final.xlsx` `CATTS-cleaned` by exact `VISUAL_ID` match, and must not reuse the fake-VID SDHMT lookup logic.
@@ -231,6 +237,7 @@ shared = {
    - *Steps*:
       - *prep*: Read the preferred initial directory for CATTS file selection.
       - *exec*: Show the Step 1 input prompt, accept one or many `Lot7_WID3` or `Lot8_WID3` values, normalize them into a `Lot7_WID3` list, then show the Step 2 instruction popup and collect the CATTS raw file upload path.
+            - Step 2 popup must explicitly instruct users to first download IOE die indexes from `QueryUnitData_UsingWafer`, then use those die indexes in `lot to unit integration` with ACW operations `852060` and `216365`.
       - *post*: Store the normalized wafer list and raw report path in `shared`.
 
 3. FilterCATTSRawReportNode
