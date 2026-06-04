@@ -12,6 +12,23 @@ from utils.ioe_workflow import (
     DEFAULT_WLA_SDHMT_OUTPUT,
 )
 
+
+def _show_step_popup(success, title, message):
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        if success:
+            messagebox.showinfo(title, message, parent=root)
+        else:
+            messagebox.showerror(title, message, parent=root)
+        root.destroy()
+    except Exception as exc:
+        print(f"Unable to show workflow popup: {exc}")
+
 def main():
     parser = argparse.ArgumentParser(description="IOE SDHMT/Class wafer-map intake workflow")
     parser.add_argument(
@@ -122,7 +139,20 @@ def main():
     }
 
     flow.set_params(params)
-    flow.run(shared)
+    try:
+        flow.run(shared)
+    except Exception as exc:
+        if args.stop_after_step == 4:
+            _show_step_popup(
+                success=False,
+                title="Step 1-4 Failed",
+                message=(
+                    "Step 1-4 failed before completion.\n"
+                    "Please check terminal logs for details.\n\n"
+                    f"Error: {exc}"
+                ),
+            )
+        raise
 
     summary = shared.get("filtered_catts_raw_summary")
     step4_summary = shared.get("step4_summary")
@@ -145,9 +175,33 @@ def main():
             f"MRB summary PPT: {mrb_output}."
             f"{stop_suffix}"
         )
+
+        if args.stop_after_step == 4:
+            popup_message = (
+                f"Step 1-4 completed successfully for: {wafer_label}\n"
+                f"Final workbook: {summary['final_workbook']}\n"
+                f"Updated SDHMT sheet: {step4_summary['wla_sdhmt_sheet']}\n\n"
+                "Next step: run standalone Step 5 AQUA API Class data fetch."
+            )
+            _show_step_popup(
+                success=True,
+                title="Step 1-4 Complete",
+                message=popup_message,
+            )
+
         return shared.get("final_cleansed_df")
 
     print("Workflow finished without producing a filtered CATTS raw report.")
+    if args.stop_after_step == 4:
+        _show_step_popup(
+            success=False,
+            title="Step 1-4 Failed",
+            message=(
+                "Step 1-4 did not complete successfully.\n"
+                "Required Step 1-4 outputs were not produced.\n"
+                "Please review the terminal logs and retry."
+            ),
+        )
     return None
 
 if __name__ == "__main__":
