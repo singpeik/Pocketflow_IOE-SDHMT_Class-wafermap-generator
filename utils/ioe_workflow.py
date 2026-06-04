@@ -403,12 +403,21 @@ def _load_existing_ioe_wafer_map(target_path):
     return payload
 
 
-def build_ioe_wafer_map(source_path=None, output_path=None, all_maps_path=None):
+def build_ioe_wafer_map(source_path=None, output_path=None, all_maps_path=None, force_rebuild=False):
     source = Path(source_path or DEFAULT_IOE_WAFER_MAP_SOURCE)
     target = Path(output_path or DEFAULT_IOE_WAFER_MAP_OUTPUT)
     all_maps_target = Path(all_maps_path or DEFAULT_ALL_PRODUCT_MAPS_OUTPUT)
 
-    if source.exists():
+    # Prefer a previously generated IOE map JSON for stable, repeatable runs.
+    # Rebuild from the Excel source only when explicitly forced.
+    existing_payload = None
+    if not force_rebuild:
+        existing_payload = _load_existing_ioe_wafer_map(target)
+
+    if existing_payload is not None:
+        payload = existing_payload
+        payload["build_mode"] = "reused_json"
+    elif source.exists():
         df = pd.read_excel(source)
 
         wafer_col = _find_column(df, ["FAB_WAFER", "WAFER", "WAFER_ID"], fallback_index=1)
@@ -434,6 +443,7 @@ def build_ioe_wafer_map(source_path=None, output_path=None, all_maps_path=None):
             "wafer_count": int(working["FAB_WAFER"].nunique()),
             "active_die_count": len(active_dies),
             "active_dies": [[x, y] for x, y in active_dies],
+            "build_mode": "rebuilt_from_source",
         }
     else:
         payload = _load_existing_ioe_wafer_map(target)
@@ -442,6 +452,7 @@ def build_ioe_wafer_map(source_path=None, output_path=None, all_maps_path=None):
                 f"IOE wafer map source file not found: {source}. "
                 f"Also could not find existing IOE map JSON at: {target}"
             )
+        payload["build_mode"] = "reused_json"
 
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
