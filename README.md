@@ -51,27 +51,30 @@ This application automates the process of querying Intel manufacturing data usin
 
 ## Usage Instructions
 
-### Required Run Order (Step5 Standalone)
+### Required Run Order
 
-To reduce Step 6 instability from transient AQUA network issues (DNS/proxy/hotel Wi-Fi 4XX/5XX behavior), this workflow now separates Step 5 into an explicit standalone run.
+The workflow now enforces strict gating between steps to avoid crash cascades when AQUA is unstable.
 
 Required sequence:
 1. Run Step 1-4 first:
 ```bash
 python main.py --stop-after-step 4
 ```
-2. Run Step 5 standalone AQUA fetch:
+2. Step 5 runs automatically after Step 1-4 passes.
+3. Step 6 runs automatically only when Step 5 passes.
+4. If Step 5 fails, the workflow stops at Step 5 and shows the failure reason.
+
+Optional stop controls:
 ```bash
-python fetch_aqua_class_data.py --workbook outputs/Final_YYYYMMDD.xlsx
-```
-3. After confirming Step 5 success, run Step 6:
-```bash
-python main.py --stop-after-step 6 --final-workbook outputs/Final_YYYYMMDD.xlsx
+python main.py --stop-after-step 4
+python main.py --stop-after-step 5
+python main.py --stop-after-step 6
 ```
 
 Important behavior:
-- `main.py` default is now `--stop-after-step 4`.
-- Step 5 is not executed inside the main flow.
+- `main.py` default is `--stop-after-step 6` (full run).
+- After Step 1-4, a popup shows pass/fail and row-level details.
+- After Step 5, a popup shows pass/fail with fetched VID/row counts or failure reason.
 - Step 6 validates that `CATTS-cleaned` contains populated `Class IB`/`Class FB` before report generation.
 
 ### 1. Run the Application
@@ -160,7 +163,7 @@ Important Step 4 matching rule:
 
 ### 5. AQUA Class Data Fetch
 
-This repo includes a reusable AQUA utility for fetching Class `7820` data from the true VID list stored in `outputs/Final.xlsx` tab `VID` as a standalone workflow step.
+This repo includes a reusable AQUA utility for fetching Class `7820` data from the true VID list stored in `outputs/Final.xlsx` tab `VID` during Step 5 of the main workflow.
 
 Important clone/setup note:
 - Files under `domain-knowledge/wafer-map/` are local-only and are not pushed with the normal repo clone.
@@ -183,10 +186,10 @@ Current reusable entry points:
 - Utility module: `utils/aqua_client.py`
 - Standalone CLI: `fetch_aqua_class_data.py`
 
-Reason Step 5 is standalone:
+Reason Step 5 remains explicitly gated:
 - AQUA fetch depends on external network path stability.
 - In unstable networks, Step 5 may return transient DNS/HTTP errors.
-- Splitting Step 5 prevents Step 6 crash/failure cascades and allows safe retry without rerunning Step 1-4.
+- The flow stops at Step 5 on failure and does not run Step 6.
 
 Default workflow output:
 - `outputs/Final.xlsx` with tab `AQUA class_7820`

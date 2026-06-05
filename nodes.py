@@ -490,6 +490,16 @@ class FetchSDHMTDataNode(Node):
         shared["final_cleansed_df"] = cleaned_df
         shared["wla_sdhmt_df"] = sdhmt_df
         shared["step4_summary"] = step4_summary
+        filter_summary = shared.get("filtered_catts_raw_summary") or {}
+        selected_wafers = ", ".join(filter_summary.get("lot7_wid3_values", []))
+        selected_wla_lots = filter_summary.get("wla_lot7_count", 0)
+        filtered_rows = filter_summary.get("filtered_rows", 0)
+        true_vid_rows = filter_summary.get("true_vid_rows", 0)
+        fake_vid_rows = filter_summary.get("fake_vid_rows", 0)
+
+        next_step_msg = "Next: Step 5 AQUA Class fetch will start automatically."
+        if self.params.get("stop_after_step") == 4:
+            next_step_msg = "Run stopped at Step 4 by request."
 
         try:
             import tkinter as tk
@@ -499,12 +509,18 @@ class FetchSDHMTDataNode(Node):
             root.withdraw()
             root.attributes("-topmost", True)
             messagebox.showinfo(
-                "SDHMT Fetch Complete",
+                "Step 1-4 Passed",
                 (
+                    f"Selected wafer(s): {selected_wafers}\n"
+                    f"Filtered CATTS rows: {filtered_rows}\n"
+                    f"True VID rows: {true_vid_rows}\n"
+                    f"Fake VID rows: {fake_vid_rows}\n"
+                    f"Derived WLA lot7% count: {selected_wla_lots}\n"
                     f"Final workbook: {step4_summary['final_workbook']}\n"
                     f"Updated sheet: {step4_summary['wla_sdhmt_sheet']}\n"
                     f"SDHMT rows: {step4_summary['sdhmt_rows']}\n"
-                    f"Matched CATTS WLA die index rows: {step4_summary['matched_wla_die_indexes']}"
+                    f"Matched CATTS WLA die index rows: {step4_summary['matched_wla_die_indexes']}\n\n"
+                    f"{next_step_msg}"
                 ),
                 parent=root,
             )
@@ -583,26 +599,28 @@ class FetchClassDataNode(Node):
             root = tk.Tk()
             root.withdraw()
             root.attributes("-topmost", True)
-            if exec_res.get("status") == "completed":
+            if status == "completed":
                 message = (
-                    f"AQUA Class 7820 data fetch complete.\n\n"
+                    f"Step 5 Passed: AQUA Class 7820 fetch complete.\n\n"
                     f"Source: {exec_res.get('source', 'aqua')}\n"
-                    f"VID count: {exec_res['vid_count']}\n"
-                    f"Row count: {exec_res['row_count']}\n"
+                    f"VIDs fetched: {exec_res['vid_count']}\n"
+                    f"Rows fetched: {exec_res['row_count']}\n"
                     f"Matched CATTS Visual_ID rows: {exec_res['matched_visual_ids']}\n"
                     f"AQUA sheet: {exec_res['aqua_sheet']}\n"
                     f"Standalone workbook: {exec_res['aqua_output']}\n"
-                    f"Final workbook: {exec_res['final_workbook']}"
+                    f"Final workbook: {exec_res['final_workbook']}\n\n"
+                    "Next: Step 6 will start automatically."
                 )
+                messagebox.showinfo("Step 5 Passed", message, parent=root)
             else:
                 message = (
-                    "AQUA Class data fetch did not complete.\n\n"
+                    "Step 5 Failed: AQUA Class data fetch did not complete.\n\n"
                     f"VID sheet: {exec_res.get('vid_sheet')}\n"
                     f"Final workbook: {exec_res.get('final_workbook')}\n"
                     f"Credentials: {exec_res.get('aqua_credentials_path')}\n"
                     f"Error: {exec_res.get('error')}"
                 )
-            messagebox.showinfo("AQUA Class Fetch Result", message, parent=root)
+                messagebox.showerror("Step 5 Failed", message, parent=root)
             root.destroy()
         except Exception as exc:
             print(f"Unable to show Class fetch popup: {exc}")
@@ -630,7 +648,7 @@ class GenerateIOEMRBReportNode(Node):
         if not final_workbook:
             raise ValueError(
                 "Step 6 requires a final workbook path. "
-                "Run Step 1-4 first, then standalone Step 5, and retry Step 6."
+                "Run Step 1-4 and Step 5 first, then retry Step 6."
             )
 
         cleaned_df = pd.read_excel(final_workbook, sheet_name="CATTS-cleaned")
@@ -639,7 +657,7 @@ class GenerateIOEMRBReportNode(Node):
         if missing_columns:
             raise RuntimeError(
                 "Step 6 blocked: Class columns are missing in CATTS-cleaned. "
-                "Please run standalone Step 5 first and merge AQUA results into the final workbook. "
+                "Please complete Step 5 first so Class results are written into the final workbook. "
                 f"Missing columns: {', '.join(missing_columns)}"
             )
 
@@ -647,7 +665,7 @@ class GenerateIOEMRBReportNode(Node):
         if class_populated_rows == 0:
             raise RuntimeError(
                 "Step 6 blocked: Class columns exist but contain no populated rows. "
-                "Please confirm standalone Step 5 completed successfully and wrote data into the final workbook."
+                "Please confirm Step 5 completed successfully and wrote data into the final workbook."
             )
 
         return {

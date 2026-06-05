@@ -100,12 +100,9 @@ def main():
     parser.add_argument(
         "--stop-after-step",
         type=int,
-        choices=[4, 6],
-        default=4,
-        help=(
-            "Run Step 1-4 only (default) or continue to Step 6. "
-            "Step 5 is always standalone via fetch_aqua_class_data.py."
-        ),
+        choices=[4, 5, 6],
+        default=6,
+        help="Optionally stop the IOE workflow after Step 4, 5, or 6",
     )
     args = parser.parse_args()
 
@@ -139,18 +136,29 @@ def main():
         "aqua_output": str(add_date_stamp_to_path(args.aqua_output)),
         "class_vid_limit": args.class_vid_limit,
         "mrb_ppt_output": args.mrb_ppt_output,
+        "stop_after_step": args.stop_after_step,
     }
 
     flow.set_params(params)
     try:
         flow.run(shared)
     except Exception as exc:
-        if args.stop_after_step == 4:
+        if not shared.get("step4_summary"):
             _show_step_popup(
                 success=False,
                 title="Step 1-4 Failed",
                 message=(
                     "Step 1-4 failed before completion.\n"
+                    "Please check terminal logs for details.\n\n"
+                    f"Error: {exc}"
+                ),
+            )
+        else:
+            _show_step_popup(
+                success=False,
+                title="Workflow Failed",
+                message=(
+                    "Workflow failed after Step 1-4 completion.\n"
                     "Please check terminal logs for details.\n\n"
                     f"Error: {exc}"
                 ),
@@ -162,39 +170,29 @@ def main():
     class_summary = shared.get("class_fetch_summary")
     step6_summary = shared.get("step6_summary")
     if summary and step4_summary:
-        class_status = class_summary.get("status") if isinstance(class_summary, dict) else "standalone-required"
+        class_status = class_summary.get("status") if isinstance(class_summary, dict) else "not-run"
         mrb_output = step6_summary.get("output_ppt") if isinstance(step6_summary, dict) else "not-generated"
         wafer_label = ", ".join(summary.get("lot7_wid3_values", []))
         stop_suffix = ""
         if args.stop_after_step == 4:
             stop_suffix = " Workflow stopped after Step 4 by request."
+        elif args.stop_after_step == 5:
+            stop_suffix = " Workflow stopped after Step 5 by request."
+        elif class_status != "completed":
+            stop_suffix = " Workflow stopped after Step 5 failure; Step 6 skipped."
+
+        completion_prefix = "Workflow finished successfully"
+        if class_status != "completed" and args.stop_after_step == 6:
+            completion_prefix = "Workflow finished with Step 5 failure"
+
         print(
-            f"Workflow finished successfully for {wafer_label}. "
+            f"{completion_prefix} for {wafer_label}. "
             f"Final workbook saved to {summary['final_workbook']}, "
             f"SDHMT sheet: {step4_summary['wla_sdhmt_sheet']}, "
             f"AQUA Class fetch status: {class_status}, "
             f"MRB summary PPT: {mrb_output}."
             f"{stop_suffix}"
         )
-
-        if args.stop_after_step == 4:
-            popup_message = (
-                f"Step 1-4 completed successfully for: {wafer_label}\n"
-                f"Final workbook: {summary['final_workbook']}\n"
-                f"Updated SDHMT sheet: {step4_summary['wla_sdhmt_sheet']}\n\n"
-                "Next step: run standalone Step 5 AQUA API Class data fetch."
-            )
-            _show_step_popup(
-                success=True,
-                title="Step 1-4 Complete",
-                message=popup_message,
-            )
-
-        if args.stop_after_step == 6:
-            print(
-                "Step 6 execution path assumes standalone Step 5 was already completed "
-                "using fetch_aqua_class_data.py and merged into the final workbook."
-            )
 
         return shared.get("final_cleansed_df")
 

@@ -8,15 +8,16 @@ This app fetches SDHMT test data and Class test data, then draws electrical test
 
 ### Execution Policy Update (Stability)
 
-To keep the pipeline stable, run order is explicitly split:
+To keep the pipeline stable, run order is explicitly gated:
 1. Run Step 1-4 first.
-2. Run Step 5 AQUA Class fetch as a standalone process.
-3. Only after Step 5 success is confirmed, run Step 6.
+2. If Step 1-4 passes, run Step 5 automatically.
+3. If Step 5 passes, run Step 6 automatically.
+4. If Step 5 fails, stop at Step 5 and do not run Step 6.
 
 Reason for this split:
 - Step 5 depends on external AQUA network path quality (DNS/proxy/routing).
 - Travel or hotel Wi-Fi environments can cause transient 4XX/5XX or DNS errors.
-- Separating Step 5 avoids Step 6 crash/failure cascades and allows Step 5 retry without rerunning Step 1-4.
+- Gating Step 5 status avoids Step 6 crash/failure cascades and allows focused retry.
 
 ### Step 0: Generate the IOE Wafer Map
 
@@ -326,8 +327,8 @@ Goal:
 - Fetch Class Hot test data from AQUA using the true VID list in `outputs/Final.xlsx` tab `VID`, limited to operation `7820`, then add the final reviewable data into `outputs/Final.xlsx` tab `AQUA class_7820`. Also create a standalone excel file called "AQUA class_7820" in outputs folder, "AQUA class_7820" is the exactly copy of "AQUA class_7820" tab in "Final.xlsx". The reason I want to keep the standalone "AQUA class_7820" is to prevent unnecessary AQUA data pull from database again and again, usually the VID from step3 is straight forward and wouldn't change, the Class data fetch from AQUA database through AQUA REST API just need 1 time fetch is good enough as long as no VID change, in case user encounter some problems(but no VID change) and need repeat to run main.py, we can just use the standalone "AQUA class_7820" file in outputs folder instead of repeating fetch data from AQUA.
 
 Operational requirement:
-- Step 5 must run as standalone (`fetch_aqua_class_data.py`) and must be confirmed successful before Step 6 starts.
-- If Step 5 fails due to transient network/API issues, rerun Step 5 only after network stabilizes; do not proceed to Step 6.
+- Step 5 must be successful before Step 6 starts.
+- If Step 5 fails due to transient network/API issues, stop and retry after network stabilizes.
 
 Step 5 input:
 - `outputs/Final.xlsx` tab `VID` from Step 3
