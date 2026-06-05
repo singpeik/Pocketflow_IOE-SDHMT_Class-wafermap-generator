@@ -359,10 +359,16 @@ class GenerateIOEWaferMapNode(Node):
             output_path=prep_res.get("output_path"),
             all_maps_path=prep_res.get("all_maps_path"),
         )
-        print(
-            f"Generated IOE wafer map from {result['source_file']} with "
-            f"{result['active_die_count']} active die coordinates across {result['wafer_count']} wafers."
-        )
+        if result.get("build_mode") == "reused_json":
+            print(
+                f"Reused existing IOE wafer map JSON at {prep_res.get('output_path')} with "
+                f"{result['active_die_count']} active die coordinates across {result['wafer_count']} wafers."
+            )
+        else:
+            print(
+                f"Generated IOE wafer map from {result['source_file']} with "
+                f"{result['active_die_count']} active die coordinates across {result['wafer_count']} wafers."
+            )
         return result
 
     def post(self, shared, prep_res, exec_res):
@@ -568,6 +574,7 @@ class FetchClassDataNode(Node):
 
     def post(self, shared, prep_res, exec_res):
         shared["class_fetch_summary"] = exec_res
+        status = exec_res.get("status")
 
         try:
             import tkinter as tk
@@ -600,6 +607,10 @@ class FetchClassDataNode(Node):
         except Exception as exc:
             print(f"Unable to show Class fetch popup: {exc}")
 
+        if status != "completed":
+            print("Stopping flow after Step 5 failure; skipping Step 6 report generation.")
+            return "stop"
+
         return "default"
 
 
@@ -614,8 +625,33 @@ class GenerateIOEMRBReportNode(Node):
         requested_ppt_output = self.params.get("mrb_ppt_output")
         if requested_ppt_output:
             requested_ppt_output = add_date_stamp_to_path(requested_ppt_output)
+
+        final_workbook = summary.get("final_workbook") or self.params.get("final_workbook")
+        if not final_workbook:
+            raise ValueError(
+                "Step 6 requires a final workbook path. "
+                "Run Step 1-4 first, then standalone Step 5, and retry Step 6."
+            )
+
+        cleaned_df = pd.read_excel(final_workbook, sheet_name="CATTS-cleaned")
+        required_columns = ["Class IB", "Class FB"]
+        missing_columns = [column for column in required_columns if column not in cleaned_df.columns]
+        if missing_columns:
+            raise RuntimeError(
+                "Step 6 blocked: Class columns are missing in CATTS-cleaned. "
+                "Please run standalone Step 5 first and merge AQUA results into the final workbook. "
+                f"Missing columns: {', '.join(missing_columns)}"
+            )
+
+        class_populated_rows = int(cleaned_df[required_columns].notna().any(axis=1).sum())
+        if class_populated_rows == 0:
+            raise RuntimeError(
+                "Step 6 blocked: Class columns exist but contain no populated rows. "
+                "Please confirm standalone Step 5 completed successfully and wrote data into the final workbook."
+            )
+
         return {
-            "final_workbook": summary.get("final_workbook") or self.params.get("final_workbook"),
+            "final_workbook": final_workbook,
             "ioe_map_path": self.params.get("ioe_map_output", "domain-knowledge/wafer-map/ioe_wafer_map.json"),
             "output_dir": output_dir,
             "mrb_ppt_output": requested_ppt_output or default_ppt_output,

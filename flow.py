@@ -1,6 +1,6 @@
 from pocketflow import Flow
 from nodes import FetchDataNode, SaveOutputNode, WaferMapCheckNode, DataProcessingNode, LotLevelRollupNode, ReportGenerationNode, GenerateRejectSummaryNode
-from nodes import GenerateIOEWaferMapNode, CollectIOEInputsNode, FilterCATTSRawReportNode, FetchSDHMTDataNode, FetchClassDataNode, GenerateIOEMRBReportNode
+from nodes import GenerateIOEWaferMapNode, CollectIOEInputsNode, FilterCATTSRawReportNode, FetchSDHMTDataNode, GenerateIOEMRBReportNode
 
 def create_pyuber_flow():
     """Create and return the PyUber SQL execution flow."""
@@ -25,7 +25,6 @@ def create_ioe_flow(stop_after_step=None):
     collect_inputs = CollectIOEInputsNode()
     filter_raw_report = FilterCATTSRawReportNode()
     fetch_sdhmt = FetchSDHMTDataNode()
-    fetch_class = FetchClassDataNode()
     generate_mrb_report = GenerateIOEMRBReportNode()
 
     generate_ioe_map >> collect_inputs >> filter_raw_report >> fetch_sdhmt
@@ -33,10 +32,7 @@ def create_ioe_flow(stop_after_step=None):
     if stop_after_step == 4:
         return Flow(start=generate_ioe_map)
 
-    fetch_sdhmt >> fetch_class
-
-    if stop_after_step == 5:
-        return Flow(start=generate_ioe_map)
-
-    fetch_class >> generate_mrb_report
+    # Step 5 is intentionally standalone via fetch_aqua_class_data.py.
+    # Step 6 can run only after standalone Step 5 writes Class IB/FB data into Final workbook.
+    fetch_sdhmt >> generate_mrb_report
     return Flow(start=generate_ioe_map)

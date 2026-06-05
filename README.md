@@ -51,6 +51,29 @@ This application automates the process of querying Intel manufacturing data usin
 
 ## Usage Instructions
 
+### Required Run Order (Step5 Standalone)
+
+To reduce Step 6 instability from transient AQUA network issues (DNS/proxy/hotel Wi-Fi 4XX/5XX behavior), this workflow now separates Step 5 into an explicit standalone run.
+
+Required sequence:
+1. Run Step 1-4 first:
+```bash
+python main.py --stop-after-step 4
+```
+2. Run Step 5 standalone AQUA fetch:
+```bash
+python fetch_aqua_class_data.py --workbook outputs/Final_YYYYMMDD.xlsx
+```
+3. After confirming Step 5 success, run Step 6:
+```bash
+python main.py --stop-after-step 6 --final-workbook outputs/Final_YYYYMMDD.xlsx
+```
+
+Important behavior:
+- `main.py` default is now `--stop-after-step 4`.
+- Step 5 is not executed inside the main flow.
+- Step 6 validates that `CATTS-cleaned` contains populated `Class IB`/`Class FB` before report generation.
+
 ### 1. Run the Application
 Execute the main script from your terminal:
 ```bash
@@ -137,7 +160,7 @@ Important Step 4 matching rule:
 
 ### 5. AQUA Class Data Fetch
 
-This repo now includes a reusable AQUA utility for fetching Class `7820` data from the true VID list stored in `outputs/Final.xlsx` tab `VID` during the main workflow.
+This repo includes a reusable AQUA utility for fetching Class `7820` data from the true VID list stored in `outputs/Final.xlsx` tab `VID` as a standalone workflow step.
 
 Important clone/setup note:
 - Files under `domain-knowledge/wafer-map/` are local-only and are not pushed with the normal repo clone.
@@ -159,7 +182,11 @@ What was learned from the sample AQUA client:
 Current reusable entry points:
 - Utility module: `utils/aqua_client.py`
 - Standalone CLI: `fetch_aqua_class_data.py`
-- Flow Step 5: `FetchClassDataNode`
+
+Reason Step 5 is standalone:
+- AQUA fetch depends on external network path stability.
+- In unstable networks, Step 5 may return transient DNS/HTTP errors.
+- Splitting Step 5 prevents Step 6 crash/failure cascades and allows safe retry without rerunning Step 1-4.
 
 Default workflow output:
 - `outputs/Final.xlsx` with tab `AQUA class_7820`
