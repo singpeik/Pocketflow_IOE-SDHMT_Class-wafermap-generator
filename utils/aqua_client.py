@@ -230,7 +230,12 @@ def _build_local_unc_path(path):
 def _create_session(api_key, verify_ssl=DEFAULT_AQUA_CA_BUNDLE):
     session = requests.Session()
     session.trust_env = False
+    if verify_ssl is False:
+        raise ValueError("TLS certificate verification cannot be disabled for AQUA requests.")
+
     if isinstance(verify_ssl, Path):
+        if not verify_ssl.exists():
+            raise FileNotFoundError(f"AQUA CA bundle not found: {verify_ssl}")
         session.verify = str(verify_ssl)
     else:
         session.verify = verify_ssl
