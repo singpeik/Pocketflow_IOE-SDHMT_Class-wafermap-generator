@@ -1,5 +1,6 @@
 import json
 import re
+from decimal import Decimal, InvalidOperation
 from datetime import date
 from pathlib import Path
 
@@ -240,6 +241,186 @@ def _replace_excel_sheet(workbook_path, sheet_name, df):
             df.to_excel(writer, sheet_name=sheet_name, index=False)
 
 
+def _is_excel_file(path):
+    return Path(path).suffix.lower() in {".xlsx", ".xlsm", ".xltx", ".xltm"}
+
+
+def _is_csv_file(path):
+    return Path(path).suffix.lower() == ".csv"
+
+
+def _format_catts_visual_id_excel_column(raw_report_path):
+    """Best-effort Excel formatting for CATTS VISUAL_ID to avoid scientific-notation display."""
+    raw_path = Path(raw_report_path)
+    supported_suffixes = {".xlsx", ".xlsm", ".xltx", ".xltm"}
+    if raw_path.suffix.lower() not in supported_suffixes:
+        return {
+            "applied": False,
+            "reason": f"unsupported Excel format for openpyxl: {raw_path.suffix}",
+        }
+
+    workbook = load_workbook(raw_path)
+    sheet = workbook[workbook.sheetnames[0]]
+
+    header_map = {
+        _normalize_column_name(cell.value): cell.column
+        for cell in sheet[1]
+        if cell.value is not None
+    }
+    visual_id_column = header_map.get("VISUAL_ID")
+    if visual_id_column is None:
+        # Fallback to CATTS convention where VISUAL_ID is usually column E.
+        visual_id_column = 5 if sheet.max_column >= 5 else None
+
+    if visual_id_column is None:
+        workbook.save(raw_path)
+        return {
+            "applied": False,
+            "reason": "unable to locate VISUAL_ID column",
+        }
+
+    formatted_cells = 0
+    for row in range(2, sheet.max_row + 1):
+        cell = sheet.cell(row=row, column=visual_id_column)
+        if cell.value in (None, ""):
+            continue
+        # Equivalent to Format Cells -> Number -> Decimal places: 0.
+        cell.number_format = "0"
+        formatted_cells += 1
+
+    workbook.save(raw_path)
+    return {
+        "applied": True,
+        "column_index": int(visual_id_column),
+        "formatted_cells": int(formatted_cells),
+        "reason": "ok",
+    }
+
+
+def _format_catts_visual_id_csv_column(raw_report_path):
+    """Best-effort VISUAL_ID normalization for CSV CATTS reports."""
+    raw_path = Path(raw_report_path)
+    frame = pd.read_csv(raw_path, dtype=str, keep_default_na=False)
+    if frame.empty:
+        frame.to_csv(raw_path, index=False)
+        return {
+            "applied": False,
+            "reason": "empty csv",
+        }
+
+    visual_id_column = "VISUAL_ID" if "VISUAL_ID" in frame.columns else (frame.columns[4] if len(frame.columns) >= 5 else None)
+    if visual_id_column is None:
+        frame.to_csv(raw_path, index=False)
+        return {
+            "applied": False,
+            "reason": "unable to locate VISUAL_ID column",
+        }
+
+    formatted_cells = 0
+
+    def _normalize_for_csv(value):
+        nonlocal formatted_cells
+        if value is None:
+            return value
+        raw_value = str(value).strip()
+        if not raw_value:
+            return raw_value
+        if "_" in raw_value:
+            return raw_value
+        normalized = _normalize_visual_id(raw_value)
+        if normalized is None:
+            return raw_value
+        formatted_cells += 1
+        return normalized
+
+    frame[visual_id_column] = frame[visual_id_column].map(_normalize_for_csv)
+    frame.to_csv(raw_path, index=False)
+    return {
+        "applied": True,
+        "column_index": int(list(frame.columns).index(visual_id_column) + 1),
+        "formatted_cells": int(formatted_cells),
+        "reason": "ok",
+    }
+
+
+def _format_catts_visual_id_source(raw_report_path):
+    if _is_excel_file(raw_report_path):
+        return _format_catts_visual_id_excel_column(raw_report_path)
+    if _is_csv_file(raw_report_path):
+        return _format_catts_visual_id_csv_column(raw_report_path)
+    return {
+        "applied": False,
+        "reason": f"unsupported CATTS report format: {Path(raw_report_path).suffix}",
+    }
+
+
+def _looks_like_precision_lost_scientific_notation(value):
+    raw_value = str(value or "").strip().upper()
+    match = re.fullmatch(r"([+-]?\d*\.?\d+)[E]([+-]?\d+)", raw_value)
+    if not match:
+        return False
+
+    mantissa_digits = re.sub(r"\D", "", match.group(1)).lstrip("0")
+    # 13-digit VID should carry 13 significant digits in scientific notation.
+    return len(mantissa_digits) < 13
+
+
+def _analyze_true_vid_quality(series):
+    cleaned_series = series.astype(str).str.strip()
+    true_vid_mask = series.notna() & (cleaned_series != "") & ~cleaned_series.str.contains("_", regex=False)
+    true_vid_series = series[true_vid_mask]
+
+    normalized_series = true_vid_series.map(_normalize_visual_id)
+    # Accept 13-character alphanumeric OR pure 13-digit numeric format
+    is_valid_format_mask = normalized_series.map(
+        lambda value: bool(re.fullmatch(r"[\dA-Z]{13}", str(value or "").upper()))
+    )
+    precision_loss_mask = true_vid_series.map(_looks_like_precision_lost_scientific_notation)
+
+    valid_mask = is_valid_format_mask & ~precision_loss_mask
+    invalid_values = true_vid_series[~valid_mask]
+
+    return {
+        "true_vid_rows": int(len(true_vid_series)),
+        "valid_13_character_rows": int(valid_mask.sum()),
+        "invalid_13_character_rows": int((~valid_mask).sum()),
+        "precision_loss_rows": int(precision_loss_mask.sum()),
+        "invalid_13_character_samples": [str(value) for value in invalid_values.head(10).tolist()],
+    }
+
+
+def _warn_and_block_on_invalid_true_vids(raw_path, visual_id_quality):
+    invalid_count = int(visual_id_quality.get("invalid_13_digit_rows", 0))
+    if invalid_count <= 0:
+        return
+
+    sample_values = visual_id_quality.get("invalid_13_digit_samples", [])
+    sample_text = "\n".join(sample_values[:5]) if sample_values else "(no sample available)"
+    message = (
+        "CATTS report VID check failed.\n\n"
+        f"File: {raw_path}\n"
+        f"True VID rows checked: {visual_id_quality.get('true_vid_rows', 0)}\n"
+        f"Rows not recoverable as 13-digit VID: {invalid_count}\n\n"
+        "Examples:\n"
+        f"{sample_text}\n\n"
+        "Please fix VISUAL_ID formatting in CATTS file (Column E) and reload."
+    )
+
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        messagebox.showwarning("CATTS VID Format Warning", message, parent=root)
+        root.destroy()
+    except Exception:
+        pass
+
+    raise ValueError(message)
+
+
 def _apply_short_wid_excel_format(workbook_path, sheet_name, short_wid_columns):
     workbook = load_workbook(workbook_path)
     if sheet_name not in workbook.sheetnames:
@@ -323,7 +504,22 @@ def _normalize_visual_id(value):
         return None
 
     normalized = str(value).strip()
-    return normalized or None
+    if not normalized:
+        return None
+
+    normalized = normalized.replace(",", "")
+    try:
+        decimal_value = Decimal(normalized)
+    except (InvalidOperation, ValueError):
+        return normalized
+
+    if not decimal_value.is_finite():
+        return None
+
+    if decimal_value == decimal_value.to_integral_value():
+        return str(int(decimal_value))
+
+    return format(decimal_value.normalize(), "f").rstrip("0").rstrip(".")
 
 
 def _build_vid_cross_reference_tables(canonical_df, selected_tokens, visual_id_col, fab_lot_col, fab_wafer_col):
@@ -567,6 +763,15 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
     if not raw_path.exists():
         raise FileNotFoundError(f"CATTS raw report not found: {raw_path}")
 
+    visual_id_excel_formatting = {"applied": False, "reason": "not-run"}
+    try:
+        visual_id_excel_formatting = _format_catts_visual_id_source(raw_path)
+    except Exception as exc:
+        visual_id_excel_formatting = {
+            "applied": False,
+            "reason": f"formatting failed: {exc}",
+        }
+
     if lot7_wid3_values:
         selected_tokens = [normalize_lot7_wid3(item)["lot7_wid3"] for item in lot7_wid3_values]
     elif lot7 is not None and wid3 is not None:
@@ -574,7 +779,14 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
     else:
         raise ValueError("At least one Lot7_WID3 selection is required for CATTS filtering.")
 
-    df = pd.read_excel(raw_path)
+    if _is_excel_file(raw_path):
+        df = pd.read_excel(raw_path)
+    elif _is_csv_file(raw_path):
+        df = pd.read_csv(raw_path)
+    else:
+        raise ValueError(
+            "CATTS raw report must be an Excel (.xlsx/.xlsm/.xltx/.xltm) or CSV (.csv) file."
+        )
     required_input_columns = ["FAB_LOT", "FAB_WAFER", "VISUAL_ID", "INTEL_DIE_INDEX"]
     missing_input_columns = [column for column in required_input_columns if column not in df.columns]
     if missing_input_columns:
@@ -587,6 +799,8 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
     visual_id_col = df.columns[4]
 
     canonical_df = df.copy()
+    visual_id_quality = _analyze_true_vid_quality(canonical_df["VISUAL_ID"])
+    _warn_and_block_on_invalid_true_vids(raw_path, visual_id_quality)
     canonical_df["LOT7"] = canonical_df[fab_lot_col].astype(str).str.strip().str.upper().str[:7]
     canonical_df["WID3"] = _normalize_short_wid_series(canonical_df[fab_wafer_col], "FAB_WAFER")
     canonical_df["Lot7_WID3"] = canonical_df["LOT7"] + "_" + canonical_df["WID3"].fillna("")
@@ -636,9 +850,10 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
     true_vid_df = (
         filtered_df.loc[filtered_df["IS_TRUE_VID"], [visual_id_col]]
         .rename(columns={visual_id_col: "VISUAL_ID"})
-           .dropna(subset=["VISUAL_ID"])
-           .assign(VISUAL_ID=lambda frame: frame["VISUAL_ID"].map(lambda value: str(value).strip()))
-           .loc[lambda frame: frame["VISUAL_ID"] != ""]
+        .dropna(subset=["VISUAL_ID"])
+        .assign(VISUAL_ID=lambda frame: frame["VISUAL_ID"].map(_normalize_visual_id))
+        .dropna(subset=["VISUAL_ID"])
+        .loc[lambda frame: frame["VISUAL_ID"] != ""]
         .drop_duplicates()
         .sort_values("VISUAL_ID")
         .reset_index(drop=True)
@@ -693,6 +908,8 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
         "catts_cleaned_sheet": CATTS_CLEANED_SHEET,
         "vid_sheet_name": VID_SHEET,
         "wla_lots_sheet": WLA_LOTS_SHEET,
+        "visual_id_excel_formatting": visual_id_excel_formatting,
+        "visual_id_quality": visual_id_quality,
     }
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     summary["summary_file"] = str(summary_path)
