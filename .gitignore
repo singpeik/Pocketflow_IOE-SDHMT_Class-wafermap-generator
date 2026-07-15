@@ -41,6 +41,10 @@ pip-wheel-metadata/
 # --- Environment Variables & Secrets (CRITICAL) ---
 .env.*
 !.env.example
+.env.local
+.env.development
+.env.production
+.env.test
 *.key
 *.pem
 *.crt
@@ -62,6 +66,15 @@ password.txt
 *passwd*
 *credential*
 *private*
+*auth*
+*oauth*
+*bearer*
+*client_secret*
+*secret_key*
+*private_key*
+*access_key*
+*apikey*
+*api_key*
 
 # --- OS Generated ---
 .DS_Store
@@ -85,12 +98,17 @@ Desktop.ini
 *.txt.gz
 *.jsonl
 *.ndjson
+*.json
 *.xls
 *.xlsx
 *.xlsm
 *.xlsb
 *.ods
 *.fods
+*.xlt
+*.xltx
+*.xltm
+*.numbers
 *.xml
 *.sqlite
 *.db
@@ -111,6 +129,7 @@ Desktop.ini
 *.hdf5
 *.npy
 *.npz
+*.ipynb
 *.pptx
 *.ppt
 *.pdf
@@ -159,6 +178,13 @@ outputs/
 *.heif
 *.raw
 *.psd
+*.ai
+*.eps
+*.dng
+*.cr2
+*.nef
+*.arw
+*.jfif
 
 # --- Audio / Video Files ---
 *.mp3
@@ -173,6 +199,9 @@ outputs/
 *.wmv
 *.mkv
 *.webm
+*.m4v
+*.ts
+*.m2ts
 
 # --- Archives / Bundles ---
 *.zip

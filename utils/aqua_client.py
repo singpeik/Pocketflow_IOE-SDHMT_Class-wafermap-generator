@@ -230,7 +230,12 @@ def _build_local_unc_path(path):
 def _create_session(api_key, verify_ssl=DEFAULT_AQUA_CA_BUNDLE):
     session = requests.Session()
     session.trust_env = False
+    if verify_ssl is False:
+        raise ValueError("TLS certificate verification cannot be disabled for AQUA requests.")
+
     if isinstance(verify_ssl, Path):
+        if not verify_ssl.exists():
+            raise FileNotFoundError(f"AQUA CA bundle not found: {verify_ssl}")
         session.verify = str(verify_ssl)
     else:
         session.verify = verify_ssl
@@ -273,10 +278,33 @@ def _post_aqua_multipart(session, url, config_name, config_text, output_path=Non
 def _poll_job(session, base_url, job_id, timeout_seconds=DEFAULT_TIMEOUT_SECONDS, poll_seconds=DEFAULT_POLL_SECONDS):
     deadline = time.time() + timeout_seconds
     status_url = f"{base_url}/api/job/{job_id}/status/full"
+    transient_network_retries = 0
+    transient_http_retries = 0
+    max_transient_retries = 5
 
     while time.time() < deadline:
-        response = session.get(status_url, timeout=60)
-        response.raise_for_status()
+        try:
+            response = session.get(status_url, timeout=60)
+            if response.status_code >= 500:
+                transient_http_retries += 1
+                if transient_http_retries <= max_transient_retries:
+                    time.sleep(poll_seconds)
+                    continue
+            # AQUA status endpoint can intermittently return 400/404/429 even for valid jobs.
+            # Retry these as transient polling errors, but still fail fast on auth/permission errors.
+            if response.status_code in {400, 404, 429}:
+                transient_http_retries += 1
+                if transient_http_retries <= max_transient_retries:
+                    time.sleep(poll_seconds)
+                    continue
+            response.raise_for_status()
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            transient_network_retries += 1
+            if transient_network_retries <= max_transient_retries:
+                time.sleep(poll_seconds)
+                continue
+            raise
+
         payload = response.json()
         status = str(payload.get("status") or "").strip().lower()
         if status in {"completed", "complete", "success", "succeeded"}:

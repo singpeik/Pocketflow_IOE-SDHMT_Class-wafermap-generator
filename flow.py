@@ -38,5 +38,5 @@ def create_ioe_flow(stop_after_step=None):
     if stop_after_step == 5:
         return Flow(start=generate_ioe_map)
 
-    fetch_class >> generate_mrb_report
+    fetch_class - "default" >> generate_mrb_report
     return Flow(start=generate_ioe_map)

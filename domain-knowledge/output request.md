@@ -78,6 +78,14 @@ This document tracks the requested outputs and final implementation for the Pock
   * Accepted user input includes `Lot7_WID3`, `Lot8_WID3`, Excel-column paste, and values separated by newline, tab, space, comma, or semicolon.
   * Any `Lot8_WID3` user input must be auto-converted to `Lot7_WID3` before CATTS filtering.
     * Example: `C525Y9K0_102` -> `C525Y9K_102`
+* **Step 2 CATTS Download BKM (Critical)**:
+  * The app guidance must enforce this exact two-step sequence before CATTS raw upload:
+    1. CATTS -> `Extended report` -> `MRB PRT Data extract reports` -> `QueryUnitData_UsingWafer`, using normalized `Lot7_WID3` wafer values.
+    2. Download IOE die-index results for all selected wafers.
+    3. CATTS -> `Query` -> `lot to unit integration`, input all die indexes from step 1.
+    4. Manually set `ACW` and include operations `852060` and `216365`.
+    5. Download that CATTS raw Excel report and upload it into the app.
+  * This BKM is mandatory to avoid incomplete or wrong CATTS raw-report content.
 * **Action**: Create a Step 6 reporting flow that uses `outputs/Final.xlsx` sheet `CATTS-cleaned` to generate IOE wafer-map slides, a summary/disposition PowerPoint, and `LOT7_WID3 MDK_YYYYMMDD.csv` outputs for `scrap` wafers.
 * **Final Output Names**:
   * `IOE chipping MRB summary_YYYYMMDD.pptx`
