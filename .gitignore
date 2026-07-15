@@ -37,6 +37,12 @@ ENV/
 .ruff_cache/
 .hypothesis/
 pip-wheel-metadata/
+.conda/
+conda-meta/
+.pyenv/
+__pypackages__/
+site-packages/
+*.whl
 
 # --- Environment Variables & Secrets (CRITICAL) ---
 .env.*
@@ -138,12 +144,57 @@ Desktop.ini
 *.rtf
 *.msg
 *.eml
+
+# --- Statistical / Scientific Data Formats ---
+*.sas7bdat
+*.sas7bcat
+*.Rdata
+*.rds
+*.rda
+*.Rds
+*.accdb
+*.mdb
+*.dbf
+*.lz4
+*.zst
+*.gzip
+
+# --- GIS / Geospatial ---
+*.shp
+*.shx
+*.prj
+*.geojson
+*.kml
+*.kmz
+
 temp/
 tmp/
 .tmp/
 .cache/
 output.csv
 test*.pptx
+
+# --- Jupyter ---
+.ipynb_checkpoints/
+.jupyter/
+.ipython/
+profile_default/
+
+# --- YAML / Config files containing secrets (whitelist overrides below) ---
+*key*.yaml
+*key*.yml
+*secret*.yaml
+*secret*.yml
+*credential*.yaml
+*credential*.yml
+*credentials*.yaml
+*credentials*.yml
+*token*.yaml
+*token*.yml
+*password*.yaml
+*password*.yml
+*api*.yaml
+*api*.yml
 
 # --- Force Keep (Whitelist important files) ---
 !config.yaml
