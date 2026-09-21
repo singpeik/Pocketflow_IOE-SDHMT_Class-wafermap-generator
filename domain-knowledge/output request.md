@@ -104,32 +104,35 @@ This document tracks the requested outputs and final implementation for the Pock
   * SDHMT `FB1591` fails must render as red dots, Class `FB1594` fails must render as bright-purple dots, electrically good dies must render as tint-green dots, and all other dies must remain background-only grey with no dot.
   * In the combined map, the Class `FB1594` result must win whenever both SDHMT and Class exist on the same die.
 * **Bottom-of-slide Metrics**:
-  * Slide 1: SDHMT `FB1591` whole-wafer and bottom-half fail counts.
-  * Slide 2: Class `FB1594` whole-wafer and bottom-half fail counts.
-  * Slide 3: combined SDHMT `FB1591` + Class `FB1594` whole-wafer and bottom-half fail counts.
+  * Slide 1: SDHMT `FB1591` whole-wafer, bottom-half, and top-half fail counts.
+  * Slide 2: Class `FB1594` whole-wafer, bottom-half, and top-half fail counts.
+  * Slide 3: combined SDHMT `FB1591` + Class `FB1594` whole-wafer, bottom-half, and top-half fail counts.
 * **Bottom-half Rule**:
   * `Bottom half` means Y coordinate `0` or any negative value.
+* **Top-half Rule**:
+  * `Top half` means Y coordinate greater than `0`.
 * **Good Die Rule**:
   * Only `IB1` or `FB1xx` count as electrically good dies.
 * **Summary Slide Requirements**:
   * The first PPT slide must be the summary/title page.
   * Title: `IOE chipping MRB summary`
   * Include current run date and `PocketFlow Author: Yang1. Xiang`.
-  * Summary table must list each IOE `LOT7_WID3`, SDHMT `FB1591` fail counts, Class `FB1594` fail counts, combined fail counts, whole-wafer counts, bottom-half counts, electrical test rate, and `DISPO`.
+  * Summary table must list each IOE `LOT7_WID3`, SDHMT `FB1591` fail counts, Class `FB1594` fail counts, combined fail counts, whole-wafer counts, bottom-half counts, top-half counts, electrical test rate, and `DISPO`.
   * If `DISPO = scrap`, highlight the `LOT7_WID3` and `DISPO` cells in red bold text.
   * If `DISPO = scrap`, display the summary-table `DISPO` text as `scrap - MDK file generated`.
 * **Electrical Test Rate Formula**:
   * `test% = (total die quantity that has SDHMT or CLASS bin number) / 2400`
 * **Disposition Criteria**:
-  * `test% >= 70%` and combined bottom-half fail `>= 40` -> `scrap`
-  * `test% >= 70%` and combined bottom-half fail `< 40` -> `release`
-  * `test% < 70%` and combined bottom-half fail `>= 40` -> `scrap`
-  * `test% < 70%` and combined bottom-half fail `< 40` -> `Hold`
+  * If combined bottom-half fail `>= 40` **or** combined top-half fail `>= 40` -> `scrap`
+  * If both combined bottom-half and top-half fail counts are `< 40` and `test% >= 70%` -> `release`
+  * If both combined bottom-half and top-half fail counts are `< 40` and `test% < 70%` -> `Hold`
 * **MDK.csv Rule**:
   * For any wafer with `DISPO = scrap`, generate `{LOT7_WID3} MDK_YYYYMMDD.csv`.
   * CSV header must be `DIEINDEX_X_Y` only.
   * Content must come from `outputs/Final.xlsx` `CATTS-cleaned` column `INTEL_DIE_INDEX`.
-  * Include only rows where the parsed Y coordinate from `INTEL_DIE_INDEX` is `0` or negative.
+  * If only the bottom half reaches the scrap threshold, include rows whose parsed Y coordinate is `0` or negative.
+  * If only the top half reaches the scrap threshold, include rows whose parsed Y coordinate is greater than `0`.
+  * If both halves reach the scrap threshold, include rows from both halves.
 
 ## 9. Outputs Folder Cleanup Guidance
 * **Keep**:

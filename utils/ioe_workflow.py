@@ -390,11 +390,11 @@ def _analyze_true_vid_quality(series):
 
 
 def _warn_and_block_on_invalid_true_vids(raw_path, visual_id_quality):
-    invalid_count = int(visual_id_quality.get("invalid_13_digit_rows", 0))
+    invalid_count = int(visual_id_quality.get("invalid_13_character_rows", 0))
     if invalid_count <= 0:
         return
 
-    sample_values = visual_id_quality.get("invalid_13_digit_samples", [])
+    sample_values = visual_id_quality.get("invalid_13_character_samples", [])
     sample_text = "\n".join(sample_values[:5]) if sample_values else "(no sample available)"
     message = (
         "CATTS report VID check failed.\n\n"
@@ -929,8 +929,28 @@ def fetch_sdhmt_for_wla_lots(summary, config_path="config.yaml", query_path="que
     query, filter_condition = _load_query_with_filters(query_path, lot_patterns, product="%8P%", days=600)
 
     all_results = []
+    datasource_errors = []
     for datasource in datasources:
-        all_results.extend(execute_query(query, datasource))
+        try:
+            results = execute_query(query, datasource)
+            all_results.extend(results)
+            print(f"Fetched {len(results)} records from {datasource}.")
+        except Exception as exc:
+            datasource_errors.append(f"{datasource}: {exc}")
+            print(f"PyUber datasource failed: {datasource}: {exc}")
+
+    if datasource_errors and not all_results:
+        raise RuntimeError(
+            "SDHMT query failed for all configured datasources. "
+            "Cannot continue without data.\n"
+            + "\n".join(datasource_errors)
+        )
+    elif datasource_errors:
+        print(
+            "Warning: SDHMT query failed for one or more datasources, "
+            "but continuing with available data from successful datasources:\n"
+            + "\n".join(datasource_errors)
+        )
 
     sdhmt_df = wrangle_results(all_results)
     required_query_columns = [

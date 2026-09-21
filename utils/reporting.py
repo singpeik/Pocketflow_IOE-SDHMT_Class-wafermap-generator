@@ -456,6 +456,12 @@ def _is_bottom_half(y_value):
     return float(y_value) <= 0
 
 
+def _is_top_half(y_value):
+    if pd.isna(y_value):
+        return False
+    return float(y_value) > 0
+
+
 def _parse_dieindex_y(intel_die_index):
     raw_value = str(intel_die_index or '').strip()
     if not raw_value:
@@ -675,20 +681,23 @@ def _add_map_legend(slide, title, items, left=Inches(10.7), top=Inches(1.55), wi
 
 def _count_fails(wafer_df, column_name, target_value):
     if column_name not in wafer_df.columns:
-        return 0, 0
+        return 0, 0, 0
     values = wafer_df[column_name].apply(_coerce_bin_value)
     whole = int((values == target_value).sum())
     bottom = int(((values == target_value) & wafer_df['Y_LOCATION'].apply(_is_bottom_half)).sum())
-    return whole, bottom
+    top = int(((values == target_value) & wafer_df['Y_LOCATION'].apply(_is_top_half)).sum())
+    return whole, bottom, top
 
 
 def _build_step6_summary_row(lot7_wid3, wafer_df):
-    sdhmt_whole, sdhmt_bottom = _count_fails(wafer_df, 'SDHMT FB', 1591)
-    class_whole, class_bottom = _count_fails(wafer_df, 'Class FB', 1594)
+    sdhmt_whole, sdhmt_bottom, sdhmt_top = _count_fails(wafer_df, 'SDHMT FB', 1591)
+    class_whole, class_bottom, class_top = _count_fails(wafer_df, 'Class FB', 1594)
     combined_mask = wafer_df.apply(_is_combined_fail, axis=1)
     bottom_mask = wafer_df['Y_LOCATION'].apply(_is_bottom_half)
+    top_mask = wafer_df['Y_LOCATION'].apply(_is_top_half)
     combined_whole = int(combined_mask.sum())
     combined_bottom = int((combined_mask & bottom_mask).sum())
+    combined_top = int((combined_mask & top_mask).sum())
 
     tested_mask = wafer_df.apply(
         lambda row: _is_sdhmt_tested(row) or _is_class_tested(row),
@@ -697,7 +706,13 @@ def _build_step6_summary_row(lot7_wid3, wafer_df):
     tested_count = int(tested_mask.sum())
     test_rate = tested_count / 2400.0
 
+    mdk_halves = []
     if combined_bottom >= 40:
+        mdk_halves.append('bottom')
+    if combined_top >= 40:
+        mdk_halves.append('top')
+
+    if mdk_halves:
         dispo = 'scrap'
     elif test_rate >= 0.70:
         dispo = 'release'
@@ -708,24 +723,36 @@ def _build_step6_summary_row(lot7_wid3, wafer_df):
         'LOT7_WID3': lot7_wid3,
         'SDHMT FB1591 Whole': sdhmt_whole,
         'SDHMT FB1591 Bottom': sdhmt_bottom,
+        'SDHMT FB1591 Top': sdhmt_top,
         'Class FB1594 Whole': class_whole,
         'Class FB1594 Bottom': class_bottom,
+        'Class FB1594 Top': class_top,
         'SDHMT+Class Whole': combined_whole,
         'SDHMT+Class Bottom': combined_bottom,
+        'SDHMT+Class Top': combined_top,
+        'MDK Halves': mdk_halves,
         'Total Tested Die Qty': tested_count,
         'Test Rate': test_rate,
         'DISPO': dispo,
     }
 
 
-def _write_mdk_csv_if_needed(output_dir, lot7_wid3, wafer_df, dispo):
+def _write_mdk_csv_if_needed(output_dir, lot7_wid3, wafer_df, dispo, mdk_halves):
     if dispo != 'scrap':
         return None
 
+    half_masks = []
+    if 'bottom' in mdk_halves:
+        half_masks.append(wafer_df['Y_LOCATION'].apply(_is_bottom_half))
+    if 'top' in mdk_halves:
+        half_masks.append(wafer_df['Y_LOCATION'].apply(_is_top_half))
+    if not half_masks:
+        return None
+
+    selected_rows = wafer_df[pd.concat(half_masks, axis=1).any(axis=1)]
     mdk_rows = []
-    for die_index in wafer_df['INTEL_DIE_INDEX'].dropna().astype(str):
-        y_value = _parse_dieindex_y(die_index)
-        if y_value is not None and y_value <= 0:
+    for die_index in selected_rows['INTEL_DIE_INDEX'].dropna().astype(str):
+        if _parse_dieindex_y(die_index) is not None:
             mdk_rows.append({'DIEINDEX_X_Y': die_index})
 
     mdk_path = add_date_stamp_to_path(Path(output_dir) / f'{lot7_wid3} MDK.csv')
@@ -761,7 +788,13 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
 
     for lot7_wid3, wafer_df in wafer_groups:
         summary_row = _build_step6_summary_row(lot7_wid3, wafer_df)
-        mdk_path = _write_mdk_csv_if_needed(output_dir, lot7_wid3, wafer_df, summary_row['DISPO'])
+        mdk_path = _write_mdk_csv_if_needed(
+            output_dir,
+            lot7_wid3,
+            wafer_df,
+            summary_row['DISPO'],
+            summary_row['MDK Halves'],
+        )
         if mdk_path:
             mdk_outputs.append(mdk_path)
         summary_rows.append(summary_row)
@@ -771,10 +804,14 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         columns={
             'SDHMT FB1591 Whole': 'SDHMT FB1591 whole wafer',
             'SDHMT FB1591 Bottom': 'SDHMT FB1591 bottom',
+            'SDHMT FB1591 Top': 'SDHMT FB1591 top',
             'Class FB1594 Whole': 'Class FB1594 whole wafer',
             'Class FB1594 Bottom': 'Class FB1594 bottom',
+            'Class FB1594 Top': 'Class FB1594 top',
             'SDHMT+Class Whole': 'SDHMT+CLASS FB159x whole',
             'SDHMT+Class Bottom': 'SDHMT+CLASS FB159x bottom',
+            'SDHMT+Class Top': 'SDHMT+CLASS FB159x top',
+            'MDK Halves': 'MDK half(s)',
             'Test Rate': 'Test % (assume 2400 die)',
         }
     )
@@ -829,10 +866,12 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
     wafer_target_slides = {}
 
     for lot7_wid3, wafer_df in wafer_groups:
-        sdhmt_whole, sdhmt_bottom = _count_fails(wafer_df, 'SDHMT FB', 1591)
-        class_whole, class_bottom = _count_fails(wafer_df, 'Class FB', 1594)
-        combined_whole = sdhmt_whole + class_whole
-        combined_bottom = sdhmt_bottom + class_bottom
+        sdhmt_whole, sdhmt_bottom, sdhmt_top = _count_fails(wafer_df, 'SDHMT FB', 1591)
+        class_whole, class_bottom, class_top = _count_fails(wafer_df, 'Class FB', 1594)
+        combined_mask = wafer_df.apply(_is_combined_fail, axis=1)
+        combined_whole = int(combined_mask.sum())
+        combined_bottom = int((combined_mask & wafer_df['Y_LOCATION'].apply(_is_bottom_half)).sum())
+        combined_top = int((combined_mask & wafer_df['Y_LOCATION'].apply(_is_top_half)).sum())
 
         sdhmt_fb_fig = Path(output_dir) / f'{lot7_wid3}_sdhmt_fb.png'
         class_fb_fig = Path(output_dir) / f'{lot7_wid3}_class_fb.png'
@@ -860,7 +899,7 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         tx1 = slide1.shapes.add_textbox(Inches(0.45), Inches(6.68), Inches(12.3), Inches(0.45))
         tx1.text_frame.text = (
             f'SDHMT FB1591 whole wafer fails: {sdhmt_whole} | '
-            f'SDHMT FB1591 bottom half fails: {sdhmt_bottom}'
+            f'bottom half: {sdhmt_bottom} | top half: {sdhmt_top}'
         )
         for paragraph in tx1.text_frame.paragraphs:
             for run in paragraph.runs:
@@ -883,7 +922,7 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         tx2 = slide2.shapes.add_textbox(Inches(0.45), Inches(6.68), Inches(12.3), Inches(0.45))
         tx2.text_frame.text = (
             f'Class FB1594 whole wafer fails: {class_whole} | '
-            f'Class FB1594 bottom half fails: {class_bottom}'
+            f'bottom half: {class_bottom} | top half: {class_top}'
         )
         for paragraph in tx2.text_frame.paragraphs:
             for run in paragraph.runs:
@@ -906,7 +945,7 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         tx3 = slide3.shapes.add_textbox(Inches(0.45), Inches(6.68), Inches(12.3), Inches(0.45))
         tx3.text_frame.text = (
             f'SDHMT FB1591 + Class FB1594 whole wafer fails: {combined_whole} | '
-            f'SDHMT FB1591 + Class FB1594 bottom half fails: {combined_bottom}'
+            f'bottom half: {combined_bottom} | top half: {combined_top}'
         )
         for paragraph in tx3.text_frame.paragraphs:
             for run in paragraph.runs:
