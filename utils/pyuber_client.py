@@ -1,5 +1,32 @@
 import os
+import json
+import tempfile
 import pandas as pd
+
+# Ensure pythonnet loads .NET 8 with BinaryFormatter enabled if PyUber needs CoreCLR
+try:
+    import pythonnet
+    _runtime_cfg = {
+        "runtimeOptions": {
+            "tfm": "net8.0",
+            "framework": {
+                "name": "Microsoft.NETCore.App",
+                "version": "8.0.31",
+            },
+            "configProperties": {
+                "System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization": True
+            },
+        }
+    }
+    _tmp_cfg = os.path.join(tempfile.gettempdir(), "pyuber.net8.runtimeconfig.json")
+    with open(_tmp_cfg, "w", encoding="utf-8") as _f:
+        json.dump(_runtime_cfg, _f)
+    try:
+        pythonnet.load("coreclr", runtime_config=_tmp_cfg)
+    except Exception:
+        pass
+except Exception:
+    pass
 
 try:
     import PyUber

@@ -810,17 +810,6 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
     filtered_df["IS_FAKE_VID"] = filtered_df[visual_id_col].astype(str).str.contains("_", regex=False, na=False)
     filtered_df["IS_TRUE_VID"] = ~filtered_df["IS_FAKE_VID"] & filtered_df[visual_id_col].notna()
 
-    lot_columns = [column for column in ["LOT_AT_216365", "LOT_AT_852060"] if column in canonical_df.columns]
-    wla_lots = sorted(
-        {
-            str(value).strip().upper()
-            for column in lot_columns
-            for value in filtered_df[column].dropna().tolist()
-            if str(value).strip().upper().startswith("W")
-        }
-    )
-    wla_lot_patterns = sorted(filter(None, {_normalize_wla_lot7_pattern(value) for value in wla_lots}))
-
     filtered_df["FAB_WAFER"] = _normalize_short_wid_series(filtered_df[fab_wafer_col], "FAB_WAFER")
     cleaned_df = _align_columns(filtered_df, CATTS_REQUIRED_COLUMNS)
 
@@ -845,6 +834,34 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
     cleaned_df["VISUAL_ID"] = cleaned_df["VISUAL_ID"].map(_normalize_visual_id)
     cleaned_df = cleaned_df.merge(wla_lookup_df, how="left", on="VISUAL_ID")
     cleaned_df = _align_columns(cleaned_df, CATTS_ENRICHED_COLUMNS)
+
+    lot_columns = [
+        column
+        for column in canonical_df.columns
+        if column.startswith("LOT_AT_") or column in ["LOT_AT_216365", "LOT_AT_852060"]
+    ]
+    extracted_wla_lots = set()
+    for column in lot_columns:
+        if column in filtered_df.columns:
+            for value in filtered_df[column].dropna().tolist():
+                val_str = str(value).strip().upper()
+                if val_str.startswith("W"):
+                    extracted_wla_lots.add(val_str)
+
+    if not vid_to_wla_df.empty and "FAB_LOT" in vid_to_wla_df.columns:
+        for value in vid_to_wla_df["FAB_LOT"].dropna().tolist():
+            val_str = str(value).strip().upper()
+            if val_str.startswith("W"):
+                extracted_wla_lots.add(val_str)
+
+    if "WLA lot" in cleaned_df.columns:
+        for value in cleaned_df["WLA lot"].dropna().tolist():
+            val_str = str(value).strip().upper()
+            if val_str.startswith("W"):
+                extracted_wla_lots.add(val_str)
+
+    wla_lots = sorted(extracted_wla_lots)
+    wla_lot_patterns = sorted(filter(None, {_normalize_wla_lot7_pattern(value) for value in wla_lots}))
 
     final_workbook_path = Path(final_workbook_path or DEFAULT_FINAL_WORKBOOK)
     true_vid_df = (
@@ -899,6 +916,7 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
         "wla_lot_columns": lot_columns,
         "wla_lots": wla_lots,
         "wla_lot7_patterns": wla_lot_patterns,
+        "wla_lot7_count": len(wla_lot_patterns),
         "vid_to_ioe_wla_sheet": VID_TO_IOE_WLA_SHEET,
         "vid_to_wla_sheet": VID_TO_WLA_SHEET,
         "vid_to_ioe_wla_rows": int(len(vid_to_ioe_wla_df)),
