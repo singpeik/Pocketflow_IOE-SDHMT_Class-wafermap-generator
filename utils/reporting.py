@@ -140,11 +140,15 @@ def _add_df_to_slide(slide, df, title=None, left=Inches(0.5), top=Inches(1.5), w
                 cell = table.cell(r+1, c)
                 col_name = str(df.columns[c])
                 
-                if pd.notnull(val) and isinstance(val, (int, float)):
+                if isinstance(val, (list, tuple, set)):
+                    val_text = ', '.join(str(x) for x in val)
+                elif pd.isna(val):
+                    val_text = ''
+                elif isinstance(val, (int, float)):
                     if int(val) == val: val_text = str(int(val))
                     else: val_text = str(val)
                 else:
-                    val_text = str(val) if pd.notnull(val) else ''
+                    val_text = str(val)
                     
                 cell.text = ''
                 p = cell.text_frame.paragraphs[0]
@@ -814,6 +818,9 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
             'MDK Halves': 'MDK half(s)',
             'Test Rate': 'Test % (assume 2400 die)',
         }
+    )
+    summary_df['MDK half(s)'] = summary_df['MDK half(s)'].map(
+        lambda value: ', '.join(value) if isinstance(value, list) else (str(value) if pd.notna(value) else '')
     )
     summary_df['Test % (assume 2400 die)'] = summary_df['Test % (assume 2400 die)'].map(
         lambda value: f'{value:.1%}'
