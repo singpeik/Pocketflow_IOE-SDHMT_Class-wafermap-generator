@@ -347,11 +347,14 @@ class GenerateRejectSummaryNode(Node):
 
 class GenerateIOEWaferMapNode(Node):
     def prep(self, shared):
-        print("[Step 1/6] Generating IOE wafer map...")
+        product = (shared.get("selected_wafer") or {}).get("product", "IOE")
+        prefix = "gpu" if product == "GPU" else "ioe"
+        print(f"[Step 2/6] Preparing {product} wafer geometry...")
         return {
-            "source_path": self.params.get("ioe_map_source"),
-            "output_path": self.params.get("ioe_map_output"),
+            "source_path": self.params.get(f"{prefix}_map_source"),
+            "output_path": self.params.get(f"{prefix}_map_output"),
             "all_maps_path": self.params.get("all_maps_output"),
+            "map_name": product,
         }
 
     def exec(self, prep_res):
@@ -359,33 +362,38 @@ class GenerateIOEWaferMapNode(Node):
             source_path=prep_res.get("source_path"),
             output_path=prep_res.get("output_path"),
             all_maps_path=prep_res.get("all_maps_path"),
+            map_name=prep_res["map_name"],
         )
         if result.get("build_mode") == "reused_json":
             print(
-                f"Reused existing IOE wafer map JSON at {prep_res.get('output_path')} with "
+                f"Reused existing {prep_res['map_name']} wafer map JSON at {prep_res.get('output_path')} with "
                 f"{result['active_die_count']} active die coordinates across {result['wafer_count']} wafers."
             )
         else:
             print(
-                f"Generated IOE wafer map from {result['source_file']} with "
+                f"Generated {prep_res['map_name']} wafer map from {result['source_file']} with "
                 f"{result['active_die_count']} active die coordinates across {result['wafer_count']} wafers."
             )
         return result
 
     def post(self, shared, prep_res, exec_res):
         shared["ioe_wafer_map"] = exec_res
+        shared["wafer_map_path"] = prep_res.get("output_path") or (
+            "domain-knowledge/wafer-map/gpu_wafer_map.json" if prep_res["map_name"] == "GPU"
+            else "domain-knowledge/wafer-map/ioe_wafer_map.json"
+        )
         return "default"
 
 
 class CollectIOEInputsNode(Node):
     def prep(self, shared):
-        print("[Step 2/6] Waiting for wafer selection and CATTS raw report input...")
+        print("[Step 1/6] Waiting for product, wafer selection, and CATTS raw report input...")
         return self.params.get("raw_report_initial_dir")
 
     def exec(self, initial_dir):
         result = collect_ioe_user_inputs(initial_dir=initial_dir)
         print(
-            f"Selected {result['wafer_count']} IOE wafer(s): "
+            f"Selected {result['wafer_count']} {result.get('product', 'IOE')} wafer(s): "
             f"{', '.join(result['lot7_wid3_values'])} using raw report {result['raw_report_path']}"
         )
         return result
@@ -438,7 +446,7 @@ class FilterCATTSRawReportNode(Node):
             root.withdraw()
             root.attributes("-topmost", True)
             messagebox.showinfo(
-                "IOE Raw Report Ready",
+                "Wafer Raw Report Ready",
                 (
                     f"Completed filtering for {summary['selected_wafer_count']} wafer(s).\n"
                     f"Selections: {', '.join(summary['lot7_wid3_values'])}\n\n"
@@ -446,7 +454,7 @@ class FilterCATTSRawReportNode(Node):
                     f"Fake VID rows: {summary['fake_vid_rows']}\n"
                     f"True VID rows: {summary['true_vid_rows']}\n\n"
                     f"VID tab: {summary['vid_sheet_name']}\n"
-                    f"VID to IOE&WLA tab: {summary['vid_to_ioe_wla_sheet']} ({summary['vid_to_ioe_wla_rows']} rows)\n"
+                    f"Wafer/WLA cross-reference tab: {summary['vid_to_ioe_wla_sheet']} ({summary['vid_to_ioe_wla_rows']} rows)\n"
                     f"VID to WLA tab: {summary['vid_to_wla_sheet']} ({summary['vid_to_wla_rows']} rows)\n"
                     f"CATTS rows with WLA lookup: {summary['wla_lookup_matches']}\n"
                     f"Final workbook: {summary['final_workbook']}\n"
@@ -549,6 +557,39 @@ class FetchClassDataNode(Node):
 
     def exec(self, prep_res):
         try:
+            vid_df = pd.read_excel(prep_res["final_workbook"], sheet_name=prep_res["vid_sheet"])
+            if "VISUAL_ID" not in vid_df.columns:
+                raise ValueError(
+                    f"Workbook sheet {prep_res['vid_sheet']} must contain a VISUAL_ID column."
+                )
+
+            true_vids = [
+                value.strip()
+                for value in vid_df["VISUAL_ID"].dropna().astype(str)
+                if value.strip() and "_" not in value.strip()
+            ]
+            if not true_vids:
+                empty_aqua_df = pd.DataFrame(
+                    columns=["Visual_ID", "Unit_Interface_Bin", "Unit_Functional_Bin"]
+                )
+                _, workbook_summary = apply_aqua_class_bins_to_final_workbook(
+                    final_workbook_path=prep_res["final_workbook"],
+                    aqua_df=empty_aqua_df,
+                    aqua_sheet_name=AQUA_CLASS_SHEET,
+                )
+                result = {
+                    "status": "skipped_no_true_vid",
+                    "vid_sheet": prep_res["vid_sheet"],
+                    "final_workbook": workbook_summary["final_workbook"],
+                    "aqua_sheet": workbook_summary["aqua_sheet"],
+                    "vid_count": 0,
+                    "row_count": 0,
+                    "matched_visual_ids": 0,
+                    "reason": "No true VID values were found; AQUA Class fetch was skipped.",
+                }
+                print(result["reason"] + " Continuing to Step 6 with blank Class bins.")
+                return result
+
             result = load_cached_aqua_result_workbook(
                 final_workbook_path=prep_res["final_workbook"],
                 cache_workbook_path=prep_res["aqua_output"],
@@ -617,6 +658,13 @@ class FetchClassDataNode(Node):
                     "Next: Step 6 will start automatically."
                 )
                 messagebox.showinfo("Step 5 Passed", message, parent=root)
+            elif status == "skipped_no_true_vid":
+                message = (
+                    "Step 5 skipped: no true VIDs were found in the CATTS report.\n\n"
+                    "AQUA Class data will be blank. Step 6 report generation will continue.\n"
+                    f"Final workbook: {exec_res.get('final_workbook')}"
+                )
+                messagebox.showinfo("Step 5 Skipped", message, parent=root)
             else:
                 message = (
                     "Step 5 Failed: AQUA Class data fetch did not complete.\n\n"
@@ -630,7 +678,7 @@ class FetchClassDataNode(Node):
         except Exception as exc:
             print(f"Unable to show Class fetch popup: {exc}")
 
-        if status != "completed":
+        if status not in {"completed", "skipped_no_true_vid"}:
             print("Stopping flow after Step 5 failure; skipping Step 6 report generation.")
             return "stop"
 
@@ -639,11 +687,12 @@ class FetchClassDataNode(Node):
 
 class GenerateIOEMRBReportNode(Node):
     def prep(self, shared):
-        print("[Step 6/6] Generating IOE MRB summary PPT...")
+        product = (shared.get("selected_wafer") or {}).get("product", "IOE")
+        print(f"[Step 6/6] Generating {product} interest-bin summary PPT...")
         summary = shared.get("filtered_catts_raw_summary") or {}
         output_dir = self.params.get("output_dir", ".")
         default_ppt_output = add_date_stamp_to_path(
-            os.path.join(output_dir, "IOE MRB map summary.pptx"),
+            os.path.join(output_dir, f"{product} MRB map summary.pptx"),
             separator="",
         )
         requested_ppt_output = self.params.get("mrb_ppt_output")
@@ -668,7 +717,9 @@ class GenerateIOEMRBReportNode(Node):
             )
 
         class_populated_rows = int(cleaned_df[required_columns].notna().any(axis=1).sum())
-        if class_populated_rows == 0:
+        class_fetch_summary = shared.get("class_fetch_summary") or {}
+        skipped_without_vids = class_fetch_summary.get("status") == "skipped_no_true_vid"
+        if class_populated_rows == 0 and not skipped_without_vids:
             raise RuntimeError(
                 "Step 6 blocked: Class columns exist but contain no populated rows. "
                 "Please confirm Step 5 completed successfully and wrote data into the final workbook."
@@ -676,7 +727,10 @@ class GenerateIOEMRBReportNode(Node):
 
         return {
             "final_workbook": final_workbook,
-            "ioe_map_path": self.params.get("ioe_map_output", "domain-knowledge/wafer-map/ioe_wafer_map.json"),
+            "ioe_map_path": shared.get("wafer_map_path") or self.params.get(
+                "gpu_map_output" if product == "GPU" else "ioe_map_output",
+                f"domain-knowledge/wafer-map/{product.lower()}_wafer_map.json",
+            ),
             "output_dir": output_dir,
             "mrb_ppt_output": requested_ppt_output or default_ppt_output,
         }
@@ -689,8 +743,9 @@ class GenerateIOEMRBReportNode(Node):
             output_dir=prep_res["output_dir"],
         )
         print(
-            f"Generated Step 6 MRB summary PPT for {result['wafer_count']} wafer(s) at {result['output_ppt']}."
+            f"Generated Step 6 wafer test result PPT for {result['wafer_count']} wafer(s) at {result['output_ppt']}."
         )
+        print(f"Excel summary: {result['final_workbook']} [{result['summary_sheet']}].")
         return result
 
     def post(self, shared, prep_res, exec_res):
@@ -708,11 +763,16 @@ class GenerateIOEMRBReportNode(Node):
             root.withdraw()
             root.attributes("-topmost", True)
             messagebox.showinfo(
-                "Step 6 MRB Report Complete",
+                "Wafer Test Result Report Complete",
                 (
-                    f"MRB summary PPT: {exec_res['output_ppt']}\n"
+                    f"Test result PPT: {exec_res['output_ppt']}\n"
+                    f"Excel summary tab: {exec_res.get('summary_sheet', 'Result Summary')}\n"
                     f"Wafer count: {exec_res['wafer_count']}\n"
-                    f"MDK outputs: {len(exec_res.get('mdk_outputs', []))}\n"
+                    "Interest: all IB15 and IB36 results\n"
+                    "IB15 FB1590-1599: up triangle; other/no FB: down triangle\n"
+                    "IB36: diamond\n"
+                    "SDHMT: red; Class: purple\n"
+                    "Whole-wafer and two-layer exterior edge-band failures reported\n"
                     f"Intermediate files removed: {len(cleanup_paths)}"
                 ),
                 parent=root,
@@ -722,7 +782,7 @@ class GenerateIOEMRBReportNode(Node):
             print(f"Unable to show Step 6 completion popup: {exc}")
 
         if cleanup_paths:
-            print("Removed IOE intermediate files:")
+            print("Removed wafer workflow intermediate files:")
             for cleanup_path in cleanup_paths:
                 print(f"- {cleanup_path}")
 

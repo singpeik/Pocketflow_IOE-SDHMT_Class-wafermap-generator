@@ -8,6 +8,8 @@ from utils.ioe_workflow import (
     DEFAULT_FINAL_WORKBOOK,
     DEFAULT_IOE_WAFER_MAP_OUTPUT,
     DEFAULT_IOE_WAFER_MAP_SOURCE,
+    DEFAULT_GPU_WAFER_MAP_SOURCE,
+    DEFAULT_GPU_WAFER_MAP_OUTPUT,
     DEFAULT_VID_OUTPUT,
     DEFAULT_WLA_SDHMT_OUTPUT,
 )
@@ -30,7 +32,7 @@ def _show_step_popup(success, title, message):
         print(f"Unable to show workflow popup: {exc}")
 
 def main():
-    parser = argparse.ArgumentParser(description="IOE SDHMT/Class wafer-map intake workflow")
+    parser = argparse.ArgumentParser(description="Wafer Test Result Analyzer - SDHMT/Class (IOE/GPU)")
     parser.add_argument(
         "--ioe-map-source",
         default=str(DEFAULT_IOE_WAFER_MAP_SOURCE),
@@ -40,6 +42,16 @@ def main():
         "--ioe-map-output",
         default=str(DEFAULT_IOE_WAFER_MAP_OUTPUT),
         help="Path to the generated IOE wafer map JSON file",
+    )
+    parser.add_argument(
+        "--gpu-map-source",
+        default=str(DEFAULT_GPU_WAFER_MAP_SOURCE),
+        help="Path to the GPU reference wafer map Excel file",
+    )
+    parser.add_argument(
+        "--gpu-map-output",
+        default=str(DEFAULT_GPU_WAFER_MAP_OUTPUT),
+        help="Path to the GPU wafer geometry JSON file",
     )
     parser.add_argument(
         "--all-maps-output",
@@ -95,14 +107,14 @@ def main():
     parser.add_argument(
         "--mrb-ppt-output",
         default=None,
-        help="Optional output path for the Step 6 IOE chipping MRB summary PPT",
+        help="Optional output path for the Step 6 wafer test result PPT",
     )
     parser.add_argument(
         "--stop-after-step",
         type=int,
         choices=[4, 5, 6],
         default=6,
-        help="Optionally stop the IOE workflow after Step 4, 5, or 6",
+        help="Optionally stop the wafer workflow after Step 4, 5, or 6",
     )
     args = parser.parse_args()
 
@@ -118,12 +130,14 @@ def main():
         "step6_summary": None,
     }
 
-    print("Starting IOE intake workflow...")
+    print("Starting Wafer Test Result Analyzer (IOE/GPU)...")
     flow = create_ioe_flow(stop_after_step=args.stop_after_step)
 
     params = {
         "ioe_map_source": args.ioe_map_source,
         "ioe_map_output": args.ioe_map_output,
+        "gpu_map_source": args.gpu_map_source,
+        "gpu_map_output": args.gpu_map_output,
         "all_maps_output": args.all_maps_output,
         "output_dir": args.output_dir,
         "raw_report_initial_dir": str(DEFAULT_IOE_WAFER_MAP_SOURCE.parent),
@@ -171,6 +185,7 @@ def main():
     step6_summary = shared.get("step6_summary")
     if summary and step4_summary:
         class_status = class_summary.get("status") if isinstance(class_summary, dict) else "not-run"
+        class_step_succeeded = class_status in {"completed", "skipped_no_true_vid"}
         mrb_output = step6_summary.get("output_ppt") if isinstance(step6_summary, dict) else "not-generated"
         wafer_label = ", ".join(summary.get("lot7_wid3_values", []))
         stop_suffix = ""
@@ -178,11 +193,11 @@ def main():
             stop_suffix = " Workflow stopped after Step 4 by request."
         elif args.stop_after_step == 5:
             stop_suffix = " Workflow stopped after Step 5 by request."
-        elif class_status != "completed":
+        elif not class_step_succeeded:
             stop_suffix = " Workflow stopped after Step 5 failure; Step 6 skipped."
 
         completion_prefix = "Workflow finished successfully"
-        if class_status != "completed" and args.stop_after_step == 6:
+        if not class_step_succeeded and args.stop_after_step == 6:
             completion_prefix = "Workflow finished with Step 5 failure"
 
         print(
@@ -190,7 +205,7 @@ def main():
             f"Final workbook saved to {summary['final_workbook']}, "
             f"SDHMT sheet: {step4_summary['wla_sdhmt_sheet']}, "
             f"AQUA Class fetch status: {class_status}, "
-            f"MRB summary PPT: {mrb_output}."
+            f"Test result PPT: {mrb_output}."
             f"{stop_suffix}"
         )
 

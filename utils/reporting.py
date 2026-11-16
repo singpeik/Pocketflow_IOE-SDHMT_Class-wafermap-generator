@@ -1,9 +1,16 @@
 import pandas as pd
 import json
+from collections import deque
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MultipleLocator
 import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from openpyxl import load_workbook
+from openpyxl.styles import Font
+from openpyxl.utils import get_column_letter
+from openpyxl.utils.dataframe import dataframe_to_rows
+from openpyxl.worksheet.table import Table, TableStyleInfo
 from pptx import Presentation
 from pptx.util import Inches, Pt
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -446,37 +453,69 @@ def _is_class_tested(row):
     return class_ib is not None
 
 
+def _is_interest_fail(row, test_name):
+    ib_value = _coerce_bin_value(row.get(f'{test_name} IB'))
+    return ib_value in {15, 36}
+
+
 def _is_combined_fail(row):
-    if _is_class_tested(row):
-        return _coerce_bin_value(row.get('Class FB')) == 1594
-    if _is_sdhmt_tested(row):
-        return _coerce_bin_value(row.get('SDHMT FB')) == 1591
-    return False
+    return _is_interest_fail(row, 'SDHMT') or _is_interest_fail(row, 'Class')
 
 
-def _is_bottom_half(y_value):
-    if pd.isna(y_value):
-        return False
-    return float(y_value) <= 0
+def _interest_bin_category(row, test_name):
+    ib_value = _coerce_bin_value(row.get(f'{test_name} IB'))
+    if ib_value == 36:
+        return 'IB36'
+    if ib_value == 15:
+        fb_value = _coerce_bin_value(row.get(f'{test_name} FB'))
+        if fb_value is None:
+            return 'IB15 Missing FB'
+        return 'IB15 FB1590-1599' if 1590 <= fb_value <= 1599 else 'IB15 Other FB'
+    return None
 
 
-def _is_top_half(y_value):
-    if pd.isna(y_value):
-        return False
-    return float(y_value) > 0
+def _interest_bin_marker(row, test_name):
+    return {'IB36': 'D', 'IB15 FB1590-1599': '^',
+            'IB15 Other FB': 'v', 'IB15 Missing FB': 'v'}.get(_interest_bin_category(row, test_name))
 
 
-def _parse_dieindex_y(intel_die_index):
-    raw_value = str(intel_die_index or '').strip()
-    if not raw_value:
-        return None
-    parts = raw_value.split('_')
-    if len(parts) < 3:
-        return None
-    try:
-        return int(parts[-1])
-    except ValueError:
-        return None
+def _find_edge_dies(active_dies, layers=2):
+    if not isinstance(layers, int) or isinstance(layers, bool) or layers < 1:
+        raise ValueError('Edge width must be a positive integer number of die layers.')
+    geometry = set(active_dies)
+    if not geometry:
+        raise ValueError('The full wafer geometry is required to identify edge dies.')
+    min_x = min(x for x, _ in geometry) - 1
+    max_x = max(x for x, _ in geometry) + 1
+    min_y = min(y for _, y in geometry) - 1
+    max_y = max(y for _, y in geometry) + 1
+    exterior = {(min_x, min_y)}
+    pending = deque(exterior)
+    while pending:
+        x, y = pending.popleft()
+        for neighbor in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            next_x, next_y = neighbor
+            if (min_x <= next_x <= max_x and min_y <= next_y <= max_y
+                    and neighbor not in geometry and neighbor not in exterior):
+                exterior.add(neighbor)
+                pending.append(neighbor)
+    edge_dies = {
+        (x, y) for x, y in geometry
+        if any(neighbor in exterior for neighbor in (
+            (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)
+        ))
+    }
+    frontier = edge_dies.copy()
+    for _ in range(layers - 1):
+        frontier = {
+            neighbor for x, y in frontier
+            for neighbor in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1))
+            if neighbor in geometry and neighbor not in edge_dies
+        }
+        edge_dies.update(frontier)
+        if not frontier:
+            break
+    return edge_dies
 
 
 def _parse_dieindex_coordinates(intel_die_index):
@@ -552,10 +591,9 @@ def _setup_ioe_map_axes(ax, active_dies, title):
 
 
 def _sdhmt_map_style(row):
-    fail_value = _coerce_bin_value(row.get('SDHMT FB'))
     good_ib = _coerce_bin_value(row.get('SDHMT IB'))
     good_fb = _coerce_bin_value(row.get('SDHMT FB'))
-    if fail_value == 1591:
+    if _is_interest_fail(row, 'SDHMT'):
         return SDHMT_FAIL_COLOR
     if _is_good_die(good_ib, good_fb):
         return BIN1_DOT_COLOR
@@ -563,10 +601,9 @@ def _sdhmt_map_style(row):
 
 
 def _class_map_style(row):
-    fail_value = _coerce_bin_value(row.get('Class FB'))
     good_ib = _coerce_bin_value(row.get('Class IB'))
     good_fb = _coerce_bin_value(row.get('Class FB'))
-    if fail_value == 1594:
+    if _is_interest_fail(row, 'Class'):
         return CLASS_FAIL_COLOR
     if _is_good_die(good_ib, good_fb):
         return BIN1_DOT_COLOR
@@ -579,16 +616,17 @@ def _combined_style(row):
     sdhmt_fb = _coerce_bin_value(row.get('SDHMT FB'))
     sdhmt_ib = _coerce_bin_value(row.get('SDHMT IB'))
 
+    if _is_interest_fail(row, 'Class'):
+        return CLASS_FAIL_COLOR
+    if _is_interest_fail(row, 'SDHMT'):
+        return SDHMT_FAIL_COLOR
+
     if _is_class_tested(row):
-        if class_fb == 1594:
-            return CLASS_FAIL_COLOR
         if _is_good_die(class_ib, class_fb):
             return BIN1_DOT_COLOR
         return None
 
     if _is_sdhmt_tested(row):
-        if sdhmt_fb == 1591:
-            return SDHMT_FAIL_COLOR
         if _is_good_die(sdhmt_ib, sdhmt_fb):
             return BIN1_DOT_COLOR
         return None
@@ -596,7 +634,7 @@ def _combined_style(row):
     return None
 
 
-def _draw_ioe_map(fig_name, active_dies, wafer_df, title, style_resolver):
+def _draw_ioe_map(fig_name, active_dies, wafer_df, title, style_resolver, test_name='SDHMT'):
     fig, ax = plt.subplots(figsize=(7.2, 7.2))
     _setup_ioe_map_axes(ax, active_dies, title)
 
@@ -607,11 +645,12 @@ def _draw_ioe_map(fig_name, active_dies, wafer_df, title, style_resolver):
             continue
 
         is_fail_color = fill_color in {CLASS_FAIL_COLOR, SDHMT_FAIL_COLOR}
+        marker = _interest_bin_marker(row, test_name) or 'o'
         ax.scatter(
             [x],
             [y],
             color=fill_color,
-            marker='o',
+            marker=marker,
             s=IOE_DIE_FAIL_DOT_MARKER_SIZE if is_fail_color else IOE_DIE_DOT_MARKER_SIZE,
             edgecolor='#555555' if is_fail_color else '#1F1F1F',
             linewidths=0.4 if is_fail_color else 0.3,
@@ -630,22 +669,25 @@ def _draw_ioe_combined_map(fig_name, active_dies, wafer_df, title):
 
     for _, row in wafer_df.iterrows():
         x, y = _resolve_plot_coordinates(row)
-        fill_color = _combined_style(row)
-        if x is None or y is None or fill_color is None:
+        if x is None or y is None:
             continue
 
-        is_fail_color = fill_color in {CLASS_FAIL_COLOR, SDHMT_FAIL_COLOR}
-        ax.scatter(
-            [x],
-            [y],
-            color=fill_color,
-            marker='o',
-            s=IOE_DIE_FAIL_DOT_MARKER_SIZE if is_fail_color else IOE_DIE_DOT_MARKER_SIZE,
-            edgecolor='#555555' if is_fail_color else '#1F1F1F',
-            linewidths=0.4 if is_fail_color else 0.3,
-            zorder=3 if is_fail_color else 2,
-            alpha=0.99,
-        )
+        sdhmt_marker = _interest_bin_marker(row, 'SDHMT')
+        class_marker = _interest_bin_marker(row, 'Class')
+        if sdhmt_marker or class_marker:
+            for marker, color, size, layer in (
+                (sdhmt_marker, SDHMT_FAIL_COLOR,
+                 IOE_DIE_FAIL_DOT_MARKER_SIZE * (2.5 if class_marker else 1), 3),
+                (class_marker, CLASS_FAIL_COLOR, IOE_DIE_FAIL_DOT_MARKER_SIZE, 4),
+            ):
+                if marker:
+                    ax.scatter([x], [y], color=color, marker=marker, s=size,
+                               edgecolor='#555555', linewidths=0.4, zorder=layer, alpha=0.99)
+        else:
+            fill_color = _combined_style(row)
+            if fill_color:
+                ax.scatter([x], [y], color=fill_color, marker='o', s=IOE_DIE_DOT_MARKER_SIZE,
+                           edgecolor='#1F1F1F', linewidths=0.3, zorder=2, alpha=0.99)
 
     plt.tight_layout(pad=0.15)
     plt.savefig(fig_name, dpi=180, bbox_inches='tight', pad_inches=0.05)
@@ -669,7 +711,13 @@ def _add_map_legend(slide, title, items, left=Inches(10.7), top=Inches(1.55), wi
             label, hex_color = item
             swatch_shape = MSO_SHAPE.RECTANGLE
 
-        shape = slide.shapes.add_shape(swatch_shape, left, current_top, Inches(0.28), Inches(0.22))
+        inverted_triangle = swatch_shape == 'v'
+        shape = slide.shapes.add_shape(
+            MSO_SHAPE.ISOSCELES_TRIANGLE if inverted_triangle else swatch_shape,
+            left, current_top, Inches(0.28), Inches(0.22),
+        )
+        if inverted_triangle:
+            shape.rotation = 180
         shape.fill.solid()
         shape.fill.fore_color.rgb = RGBColor.from_string(hex_color.replace('#', ''))
         shape.line.color.rgb = RGBColor(120, 120, 120)
@@ -683,88 +731,357 @@ def _add_map_legend(slide, title, items, left=Inches(10.7), top=Inches(1.55), wi
         current_top += Inches(0.4)
 
 
-def _count_fails(wafer_df, column_name, target_value):
-    if column_name not in wafer_df.columns:
-        return 0, 0, 0
-    values = wafer_df[column_name].apply(_coerce_bin_value)
-    whole = int((values == target_value).sum())
-    bottom = int(((values == target_value) & wafer_df['Y_LOCATION'].apply(_is_bottom_half)).sum())
-    top = int(((values == target_value) & wafer_df['Y_LOCATION'].apply(_is_top_half)).sum())
-    return whole, bottom, top
+def _count_tested_dies(wafer_df, tested_mask):
+    die_keys = set()
+    for row_number, (_, row) in enumerate(wafer_df[tested_mask].iterrows()):
+        x_value, y_value = _resolve_plot_coordinates(row)
+        if x_value is not None and y_value is not None:
+            die_keys.add(('xy', x_value, y_value))
+            continue
+        for column in ('INTEL_DIE_INDEX', 'VISUAL_ID'):
+            value = row.get(column)
+            if pd.notna(value) and str(value).strip():
+                die_keys.add((column, str(value).strip()))
+                break
+        else:
+            die_keys.add(('row', row_number))
+    return len(die_keys)
 
 
-def _build_step6_summary_row(lot7_wid3, wafer_df):
-    sdhmt_whole, sdhmt_bottom, sdhmt_top = _count_fails(wafer_df, 'SDHMT FB', 1591)
-    class_whole, class_bottom, class_top = _count_fails(wafer_df, 'Class FB', 1594)
+def _build_step6_summary_row(lot7_wid3, wafer_df, active_dies):
+    geometry = set(active_dies)
+    edge_dies = _find_edge_dies(active_dies)
+    coordinates = wafer_df.apply(_resolve_plot_coordinates, axis=1)
+    sdhmt_mask = wafer_df.apply(lambda row: _is_interest_fail(row, 'SDHMT'), axis=1)
+    class_mask = wafer_df.apply(lambda row: _is_interest_fail(row, 'Class'), axis=1)
     combined_mask = wafer_df.apply(_is_combined_fail, axis=1)
-    bottom_mask = wafer_df['Y_LOCATION'].apply(_is_bottom_half)
-    top_mask = wafer_df['Y_LOCATION'].apply(_is_top_half)
-    combined_whole = int(combined_mask.sum())
-    combined_bottom = int((combined_mask & bottom_mask).sum())
-    combined_top = int((combined_mask & top_mask).sum())
-
-    tested_mask = wafer_df.apply(
-        lambda row: _is_sdhmt_tested(row) or _is_class_tested(row),
-        axis=1,
-    )
-    tested_count = int(tested_mask.sum())
-    test_rate = tested_count / 2400.0
-
-    mdk_halves = []
-    if combined_bottom >= 40:
-        mdk_halves.append('bottom')
-    if combined_top >= 40:
-        mdk_halves.append('top')
-
-    if mdk_halves:
-        dispo = 'scrap'
-    elif test_rate >= 0.70:
-        dispo = 'release'
-    else:
-        dispo = 'Hold'
-
+    summary = {'LOT7_WID3': lot7_wid3}
+    sdhmt_tested = wafer_df.apply(_is_sdhmt_tested, axis=1)
+    class_tested = wafer_df.apply(_is_class_tested, axis=1)
+    tested_masks = {'SDHMT': sdhmt_tested, 'Class': class_tested,
+                    'Combined': sdhmt_tested | class_tested}
+    sdhmt_categories = wafer_df.apply(lambda row: _interest_bin_category(row, 'SDHMT'), axis=1)
+    class_categories = wafer_df.apply(lambda row: _interest_bin_category(row, 'Class'), axis=1)
+    for test_name, fail_mask in [('SDHMT', sdhmt_mask), ('Class', class_mask), ('Combined', combined_mask)]:
+        summary[f'{test_name} Tested Dies'] = _count_tested_dies(wafer_df, tested_masks[test_name])
+        fail_coordinates = set(coordinates[fail_mask])
+        unknown_count = int((fail_mask & ~coordinates.map(lambda coord: coord in geometry)).sum())
+        edge_count = len(fail_coordinates & edge_dies)
+        summary[f'{test_name} Whole Fails'] = len(fail_coordinates & geometry) + unknown_count
+        summary[f'{test_name} Edge Fails'] = edge_count
+        summary[f'{test_name} Edge Fail?'] = 'Yes' if edge_count else ('Unknown' if unknown_count else 'No')
+        for category in ('IB15 FB1590-1599', 'IB15 Other FB', 'IB15 Missing FB', 'IB36'):
+            category_mask = ((sdhmt_categories == category) if test_name == 'SDHMT' else
+                             (class_categories == category) if test_name == 'Class' else
+                             ((sdhmt_categories == category) | (class_categories == category)))
+            summary[f'{test_name} {category}'] = _count_tested_dies(wafer_df, category_mask)
     return {
-        'LOT7_WID3': lot7_wid3,
-        'SDHMT FB1591 Whole': sdhmt_whole,
-        'SDHMT FB1591 Bottom': sdhmt_bottom,
-        'SDHMT FB1591 Top': sdhmt_top,
-        'Class FB1594 Whole': class_whole,
-        'Class FB1594 Bottom': class_bottom,
-        'Class FB1594 Top': class_top,
-        'SDHMT+Class Whole': combined_whole,
-        'SDHMT+Class Bottom': combined_bottom,
-        'SDHMT+Class Top': combined_top,
-        'MDK Halves': mdk_halves,
-        'Total Tested Die Qty': tested_count,
-        'Test Rate': test_rate,
-        'DISPO': dispo,
+        **summary,
+        'Wafer Map Dies': len(geometry),
+        'Total Die Tested': summary['Combined Tested Dies'],
+        'Test %': summary['Combined Tested Dies'] / len(geometry),
     }
 
 
-def _write_mdk_csv_if_needed(output_dir, lot7_wid3, wafer_df, dispo, mdk_halves):
-    if dispo != 'scrap':
+def _interest_failure_font_style(_row, column_name, value_text):
+    if column_name.endswith(' Edge Fail?'):
+        return {'bold': True, 'font_color': '#C65D00'} if value_text == 'Yes' else None
+    count = _coerce_bin_value(value_text)
+    if count is None or count <= 0:
         return None
-
-    half_masks = []
-    if 'bottom' in mdk_halves:
-        half_masks.append(wafer_df['Y_LOCATION'].apply(_is_bottom_half))
-    if 'top' in mdk_halves:
-        half_masks.append(wafer_df['Y_LOCATION'].apply(_is_top_half))
-    if not half_masks:
-        return None
-
-    selected_rows = wafer_df[pd.concat(half_masks, axis=1).any(axis=1)]
-    mdk_rows = []
-    for die_index in selected_rows['INTEL_DIE_INDEX'].dropna().astype(str):
-        if _parse_dieindex_y(die_index) is not None:
-            mdk_rows.append({'DIEINDEX_X_Y': die_index})
-
-    mdk_path = add_date_stamp_to_path(Path(output_dir) / f'{lot7_wid3} MDK.csv')
-    pd.DataFrame(mdk_rows).to_csv(mdk_path, index=False)
-    return str(mdk_path)
+    if column_name.endswith(' Edge Fails'):
+        return {'bold': True, 'font_color': '#C65D00'}
+    if (column_name.endswith(' Whole Fails') or ' IB15 ' in column_name
+            or column_name.endswith(' IB36')):
+        return {'bold': True, 'font_color': '#C00000'}
+    return None
 
 
-def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_path='IOE MRB map summary.pptx', output_dir='.'):
+def write_wafer_result_summary(final_workbook_path, summary_rows):
+    final_workbook = Path(final_workbook_path)
+    summary_df = pd.DataFrame(summary_rows)
+    coverage_columns = ['LOT7_WID3', 'Wafer Map Dies', 'Total Die Tested', 'Test %']
+    if summary_df.empty:
+        raise ValueError('No wafer results are available for the Excel summary.')
+    summary_df = summary_df[coverage_columns + [column for column in summary_df.columns
+                            if column not in coverage_columns and column != 'Combined Tested Dies']]
+    workbook = load_workbook(final_workbook)
+    temporary_path = None
+    sheet_name = 'Result Summary'
+    try:
+        if sheet_name in workbook.sheetnames:
+            del workbook[sheet_name]
+        sheet = workbook.create_sheet(sheet_name, 0)
+        for values in dataframe_to_rows(summary_df, index=False, header=True):
+            sheet.append(values)
+        sheet.freeze_panes = 'B2'
+        table_name = 'WaferResultSummary'
+        existing_names = {name for worksheet in workbook for name in worksheet.tables}
+        while table_name in existing_names:
+            table_name += '_'
+        table = Table(displayName=table_name, ref=sheet.dimensions)
+        table.tableStyleInfo = TableStyleInfo(name='TableStyleMedium2', showRowStripes=True)
+        sheet.add_table(table)
+        for column_index, column_name in enumerate(summary_df.columns, start=1):
+            sheet.column_dimensions[get_column_letter(column_index)].width = min(max(len(column_name) + 2, 16), 30)
+            sheet.cell(1, column_index).font = Font(bold=True, color='FFFFFF')
+            for row_index in range(2, sheet.max_row + 1):
+                cell = sheet.cell(row_index, column_index)
+                if column_name == 'Test %':
+                    cell.number_format = '0.0%'
+                style = _interest_failure_font_style({}, column_name, str(cell.value))
+                if style:
+                    cell.font = Font(bold=True, color=style['font_color'].replace('#', ''))
+        with NamedTemporaryFile(dir=final_workbook.parent, suffix='.xlsx', delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+        workbook.save(temporary_path)
+        workbook.close()
+        os.replace(temporary_path, final_workbook)
+    finally:
+        workbook.close()
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+    return sheet_name
+
+
+def _set_wafer_result_caption(text_frame, summary_row, test_name):
+    prefix = 'Either-test' if test_name == 'Combined' else test_name
+    lines = [
+        [(f'{prefix} tested dies', 'Tested Dies'), ('interest fails', 'Whole Fails'),
+         ('edge fails', 'Edge Fails'), ('edge fail?', 'Edge Fail?')],
+        [('IB15 FB1590-1599', 'IB15 FB1590-1599'), ('IB15 other FB', 'IB15 Other FB'),
+         ('IB15 missing FB', 'IB15 Missing FB'), ('IB36', 'IB36')],
+    ]
+    text_frame.clear()
+    for line_index, metrics in enumerate(lines):
+        paragraph = text_frame.paragraphs[0] if line_index == 0 else text_frame.add_paragraph()
+        for metric_index, (label, suffix) in enumerate(metrics):
+            key = f'{test_name} {suffix}'
+            value = str(summary_row[key])
+            run = paragraph.add_run()
+            separator = ' ' if label.endswith('?') else ': '
+            run.text = (' | ' if metric_index else '') + f'{label}{separator}{value}'
+            run.font.size = Pt(14)
+            style = _interest_failure_font_style(summary_row, key, value)
+            if style:
+                run.font.bold = style['bold']
+                run.font.color.rgb = RGBColor.from_string(style['font_color'].replace('#', ''))
+
+
+def _select_ppt_summary_rows(summary_df, max_rows=15):
+    if len(summary_df) <= max_rows:
+        return summary_df.copy(), ''
+    selected = summary_df.loc[summary_df['Test %'] > 0].copy()
+    note = 'Wafers with Test %=0% are omitted. Full list: Excel Result Summary.'
+    if len(selected) > max_rows:
+        selected = selected.loc[selected['Combined Whole Fails'] > 0].copy()
+        note = ('Only wafers with interest-bin failures are shown in this table. '
+                'Full list: Excel Result Summary.')
+    if selected.empty:
+        note += ' No wafers meet the displayed criteria.'
+    return selected, note
+
+
+def _add_failure_overview_slide(prs, summary_df, product_name):
+    failing = summary_df.loc[summary_df['Combined Whole Fails'] > 0].copy()
+    failing = failing.sort_values(['Combined Whole Fails', 'LOT7_WID3'], ascending=[False, True])
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = f'{product_name} wafers with interest-bin failures ({len(failing)})'
+    for paragraph in slide.shapes.title.text_frame.paragraphs:
+        paragraph.font.size = Pt(24)
+    subtitle = slide.shapes.add_textbox(Inches(0.45), Inches(0.95), Inches(12.4), Inches(0.5))
+    subtitle.text_frame.text = 'Combined Whole Fails > 0 only. Whole / Edge counts combine SDHMT + Class results.'
+    subtitle.text_frame.paragraphs[0].font.size = Pt(13)
+    if failing.empty:
+        message = slide.shapes.add_textbox(Inches(0.5), Inches(1.7), Inches(12.2), Inches(0.6))
+        message.text_frame.text = 'No wafers have combined interest-bin failures.'
+        return slide, {}
+    columns = min(8, max(1, (len(failing) + 19) // 20))
+    rows_per_column = (len(failing) + columns - 1) // columns
+    column_width = 12.4 / columns
+    row_height = min(0.25, 5.05 / rows_per_column)
+    font_size = Pt(12 if columns <= 3 else 9)
+    links = {}
+    fields = ['LOT7_WID3', 'Combined Whole Fails', 'Combined Edge Fails']
+    for column_index, start in enumerate(range(0, len(failing), rows_per_column)):
+        part = failing.iloc[start:start + rows_per_column][fields]
+        links.update(_add_df_to_slide(
+            slide, part, left=Inches(0.45 + column_index * column_width), top=Inches(1.55),
+            width=Inches(column_width - 0.12), height=Inches(0.42 + len(part) * row_height),
+            font_size=font_size, link_col='LOT7_WID3', row_style_fn=_interest_failure_font_style,
+        ))
+        table = slide.shapes[-1].table
+        for field_index, (heading, width_fraction) in enumerate(
+                [('Wafer ID', 0.54), ('Whole Fails', 0.23), ('Edge Fails', 0.23)]):
+            table.columns[field_index].width = Inches((column_width - 0.12) * width_fraction)
+            table.cell(0, field_index).text = heading
+        for row_index, row in enumerate(table.rows):
+            row.height = Inches(0.42 if row_index == 0 else row_height)
+            for field_index, cell in enumerate(row.cells):
+                cell.margin_left = cell.margin_right = Inches(0.04)
+                cell.margin_top = cell.margin_bottom = Inches(0.015)
+                for paragraph in cell.text_frame.paragraphs:
+                    paragraph.space_before = paragraph.space_after = Pt(0)
+                    paragraph.font.size = font_size
+                    if row_index == 0:
+                        paragraph.font.bold = True
+                    if field_index > 0:
+                        paragraph.alignment = 2
+    return slide, links
+
+
+FAILURE_OVERVIEW_COLUMNS = [
+    'LOT7_WID3', 'Total Die Tested', 'Test %', 'SDHMT Tested Dies',
+    'SDHMT Whole Fails', 'SDHMT Edge Fails', 'SDHMT IB15 FB1590-1599', 'SDHMT IB36',
+    'Class Tested Dies', 'Class Whole Fails', 'Class Edge Fails', 'Class IB36',
+    'Combined Whole Fails', 'Combined Edge Fails',
+]
+
+
+def _add_detailed_failure_overview_slide(prs, summary_df, product_name):
+    failing = summary_df.loc[summary_df['Combined Whole Fails'] > 0].copy()
+    failing = failing.sort_values(['Combined Whole Fails', 'LOT7_WID3'], ascending=[False, True])
+    failing = failing[FAILURE_OVERVIEW_COLUMNS]
+    failing['Test %'] = failing['Test %'].map(lambda value: f'{value:.1%}')
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
+    slide.shapes.title.text = f'{product_name} interest-bin failure detail ({len(failing)} wafers)'
+    slide.shapes.title.left = Inches(0.25)
+    slide.shapes.title.top = Inches(0.12)
+    slide.shapes.title.width = Inches(12.8)
+    slide.shapes.title.height = Inches(0.65)
+    for paragraph in slide.shapes.title.text_frame.paragraphs:
+        paragraph.font.size = Pt(22)
+    if failing.empty:
+        message = slide.shapes.add_textbox(Inches(0.3), Inches(1.0), Inches(12.7), Inches(0.6))
+        message.text_frame.text = 'No wafers have Combined Whole Fails > 0.'
+        return slide, {}
+    row_height = min(0.22, 5.4 / len(failing))
+    font_size = Pt(7.5 if len(failing) > 25 else 9)
+    links = _add_df_to_slide(
+        slide, failing, left=Inches(0.2), top=Inches(0.95), width=Inches(12.9),
+        height=Inches(0.65 + row_height * len(failing)), font_size=font_size,
+        link_col='LOT7_WID3', row_style_fn=_interest_failure_font_style,
+    )
+    table = slide.shapes[-1].table
+    weights = [1.05, 0.7, 0.55, 0.85, 0.8, 0.75, 0.95, 0.65, 0.85, 0.8, 0.75, 0.65, 0.9, 0.9]
+    for column, weight in zip(table.columns, weights):
+        column.width = Inches(12.9 * weight / sum(weights))
+    for row_index, row in enumerate(table.rows):
+        row.height = Inches(0.65 if row_index == 0 else row_height)
+        for column_index, cell in enumerate(row.cells):
+            cell.margin_left = cell.margin_right = Inches(0.015)
+            cell.margin_top = cell.margin_bottom = Inches(0.003)
+            for paragraph in cell.text_frame.paragraphs:
+                paragraph.space_before = paragraph.space_after = Pt(0)
+                paragraph.line_spacing = Pt(8.5 if len(failing) > 25 else 10)
+                paragraph.font.size = font_size
+                if row_index == 0:
+                    paragraph.font.bold = True
+                if column_index > 0:
+                    paragraph.alignment = 2
+    note = slide.shapes.add_textbox(Inches(0.25), Inches(7.05), Inches(12.8), Inches(0.3))
+    note.text_frame.text = 'Only wafers with Combined Whole Fails > 0 are shown. Edge counts use the two-die exterior band.'
+    note.text_frame.paragraphs[0].font.size = Pt(10)
+    return slide, links
+
+
+def _add_wafer_summary_slides(prs, summary_df, product_name, tested_wafers_only=False):
+    max_rows = 15
+    if tested_wafers_only:
+        selected = summary_df.loc[summary_df['Test %'] > 0].copy()
+        note = 'Only wafers with Test % > 0 are shown. Full list: Excel Result Summary.'
+        if selected.empty:
+            note += ' No wafers have test results.'
+    else:
+        selected, note = _select_ppt_summary_rows(summary_df, max_rows)
+    selected['Test %'] = selected['Test %'].map(lambda value: f'{value:.1%}')
+    pages = [selected.iloc[start:start + max_rows] for start in range(0, len(selected), max_rows)]
+    if not pages:
+        pages = [selected]
+    summary_links = {}
+    for page_number, page_df in enumerate(pages, start=1):
+        slide = prs.slides.add_slide(prs.slide_layouts[5])
+        page_label = f' ({page_number}/{len(pages)})' if len(pages) > 1 else ''
+        slide.shapes.title.text = f'{product_name} wafer test result summary{page_label}'
+        for paragraph in slide.shapes.title.text_frame.paragraphs:
+            for run in paragraph.runs:
+                run.font.size = Pt(22)
+        links = _add_df_to_slide(
+            slide, page_df, left=Inches(0.2), top=Inches(1.1),
+            width=Inches(12.9), height=Inches(0.7 + 0.28 * len(page_df)),
+            font_size=Pt(10), link_col='LOT7_WID3', row_style_fn=_interest_failure_font_style,
+        )
+        summary_links.update({wafer: (slide, run) for wafer, run in links.items()})
+        for shape in slide.shapes:
+            if not shape.has_table:
+                continue
+            table = shape.table
+            for column_index, column in enumerate(table.columns):
+                column.width = Inches(1.3 if column_index == 0 else 11.6 / (len(table.columns) - 1))
+            for row_index, row in enumerate(table.rows):
+                row.height = Inches(0.7 if row_index == 0 else 0.28)
+                for cell in row.cells:
+                    cell.margin_left = Inches(0.035)
+                    cell.margin_right = Inches(0.035)
+                    cell.margin_top = Inches(0.015)
+                    cell.margin_bottom = Inches(0.015)
+                    for paragraph in cell.text_frame.paragraphs:
+                        paragraph.space_before = Pt(0)
+                        paragraph.space_after = Pt(0)
+                        paragraph.line_spacing = Pt(11)
+                        if row_index == 0:
+                            paragraph.font.size = Pt(9)
+                            paragraph.font.bold = True
+        if note:
+            note_box = slide.shapes.add_textbox(Inches(0.3), Inches(6.2), Inches(12.6), Inches(0.8))
+            note_box.text_frame.text = note
+            for paragraph in note_box.text_frame.paragraphs:
+                paragraph.font.size = Pt(12)
+    return summary_links
+
+
+def retain_combined_map_slides(prs):
+    combined = {}
+    removed = []
+    for slide in prs.slides:
+        title = slide.shapes.title.text if slide.shapes.title is not None else ''
+        if title.endswith(' SDHMT+Class result'):
+            combined[title.split()[1]] = slide
+        elif title.endswith((' SDHMT result', ' Class result')):
+            removed.append((title.split()[1], slide))
+    if any(wafer not in combined for wafer, _ in removed):
+        raise ValueError('Cannot remove a test map without a matching combined wafer map.')
+    redirects = {slide.part: combined[wafer].part for wafer, slide in removed}
+    relationship_attribute = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id'
+    for slide in prs.slides:
+        if slide.part in redirects:
+            continue
+        for hyperlink in slide._element.xpath('.//a:hlinkClick | .//a:hlinkMouseOver'):
+            relationship_id = hyperlink.get(relationship_attribute)
+            relationship = slide.part.rels.get(relationship_id)
+            if relationship is not None and not relationship.is_external and relationship.reltype == RT.SLIDE:
+                target = redirects.get(relationship.target_part)
+                if target is not None:
+                    replacement_id = slide.part.relate_to(target, RT.SLIDE)
+                    hyperlink.set(relationship_attribute, replacement_id)
+        for relationship in list(slide.part.rels.values()):
+            if (not relationship.is_external and relationship.reltype == RT.SLIDE
+                    and relationship.target_part in redirects):
+                slide.part.drop_rel(relationship.rId)
+    for slide_id in list(prs.slides._sldIdLst):
+        if prs.part.rels[slide_id.rId].target_part in redirects:
+            prs.part.drop_rel(slide_id.rId)
+            prs.slides._sldIdLst.remove(slide_id)
+    for shape in prs.slides[0].shapes:
+        if shape.has_text_frame:
+            for paragraph in shape.text_frame.paragraphs:
+                for run in paragraph.runs:
+                    run.text = run.text.replace('2. SDHMT wafer maps', '2. Combined SDHMT + Class wafer maps')
+                    run.text = run.text.replace('3. Class wafer maps', '').replace('4. Combined wafer maps', '')
+    return len(removed)
+
+
+def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_path='IOE MRB map summary.pptx', output_dir='.', tested_wafers_only=False, combined_maps_only=False):
     final_workbook = Path(final_workbook_path)
     ioe_map = Path(ioe_map_path)
     output_ppt = add_date_stamp_to_path(output_ppt_path, separator='')
@@ -775,10 +1092,11 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
     cleaned_df['LOT7_WID3'] = cleaned_df.apply(_normalize_lot7_wid3_from_row, axis=1)
 
     map_payload = json.loads(ioe_map.read_text(encoding='utf-8'))
+    product_name = map_payload.get('map_name') or 'IOE'
     active_dies = [tuple(item) for item in map_payload.get('active_dies', [])]
+    _find_edge_dies(active_dies)
 
     summary_rows = []
-    mdk_outputs = []
 
     prs = Presentation()
     prs.slide_width = Inches(13.3333333)
@@ -791,58 +1109,36 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
                 wafer_df[col] = pd.to_numeric(wafer_df[col], errors='coerce')
 
     for lot7_wid3, wafer_df in wafer_groups:
-        summary_row = _build_step6_summary_row(lot7_wid3, wafer_df)
-        mdk_path = _write_mdk_csv_if_needed(
-            output_dir,
-            lot7_wid3,
-            wafer_df,
-            summary_row['DISPO'],
-            summary_row['MDK Halves'],
-        )
-        if mdk_path:
-            mdk_outputs.append(mdk_path)
+        summary_row = _build_step6_summary_row(lot7_wid3, wafer_df, active_dies)
         summary_rows.append(summary_row)
 
+    summary_sheet = write_wafer_result_summary(final_workbook, summary_rows)
     summary_df = pd.DataFrame(summary_rows)
-    summary_df = summary_df.rename(
-        columns={
-            'SDHMT FB1591 Whole': 'SDHMT FB1591 whole wafer',
-            'SDHMT FB1591 Bottom': 'SDHMT FB1591 bottom',
-            'SDHMT FB1591 Top': 'SDHMT FB1591 top',
-            'Class FB1594 Whole': 'Class FB1594 whole wafer',
-            'Class FB1594 Bottom': 'Class FB1594 bottom',
-            'Class FB1594 Top': 'Class FB1594 top',
-            'SDHMT+Class Whole': 'SDHMT+CLASS FB159x whole',
-            'SDHMT+Class Bottom': 'SDHMT+CLASS FB159x bottom',
-            'SDHMT+Class Top': 'SDHMT+CLASS FB159x top',
-            'MDK Halves': 'MDK half(s)',
-            'Test Rate': 'Test % (assume 2400 die)',
-        }
-    )
-    summary_df['MDK half(s)'] = summary_df['MDK half(s)'].map(
-        lambda value: ', '.join(value) if isinstance(value, list) else (str(value) if pd.notna(value) else '')
-    )
-    summary_df['Test % (assume 2400 die)'] = summary_df['Test % (assume 2400 die)'].map(
-        lambda value: f'{value:.1%}'
-    )
-    summary_df['DISPO'] = summary_df['DISPO'].map(
-        lambda value: 'scrap - MDK file generated' if value == 'scrap' else value
-    )
-
-    def _summary_row_style(row, col_name, _value_text):
-        if str(row.get('DISPO') or '').startswith('scrap') and col_name in ['LOT7_WID3', 'DISPO']:
-            return {'bold': True, 'font_color': '#FF0000'}
-        return None
+    coverage_columns = ['LOT7_WID3', 'Wafer Map Dies', 'Total Die Tested', 'Test %']
+    detail_columns = [column for column in summary_df.columns
+                      if column not in coverage_columns and column != 'Combined Tested Dies'
+                      and ' IB15 ' not in column and not column.endswith(' IB36')]
+    summary_df = summary_df[coverage_columns + detail_columns]
+    summaries_by_wafer = {row['LOT7_WID3']: row for row in summary_rows}
+    total_wafer_count = len(wafer_groups)
+    if tested_wafers_only:
+        wafer_groups = [(wafer, frame) for wafer, frame in wafer_groups
+                        if summaries_by_wafer[wafer]['Total Die Tested'] > 0]
 
     import datetime
     today_str = datetime.date.today().strftime('%m/%d/%Y')
     title_slide = prs.slides.add_slide(prs.slide_layouts[0])
-    title_slide.shapes.title.text = 'IOE chipping MRB summary'
+    title_slide.shapes.title.text = f'{product_name} wafer test result summary'
     title_slide.placeholders[1].text = (
         f'Report generated by PocketFlow as of {today_str}\n'
-        'PocketFlow Author: Yang1. Xiang\n\n'
+        'PocketFlow Author: Yang1.Xiang/ SingPei\n\n'
         'Scope:\n'
-        '1. Summary disposition table\n'
+        'Interest: all IB15 and IB36 results\n'
+        'IB15: FB1590-1599 up-triangle; other/no FB down-triangle\n'
+        'IB36: diamond\n'
+        'Colors: SDHMT red; Class purple\n'
+        'Edge: two die layers inward from exterior; enclosed gaps excluded\n'
+        '1. Whole-wafer and edge-failure summary\n'
         '2. SDHMT wafer maps\n'
         '3. Class wafer maps\n'
         '4. Combined wafer maps'
@@ -851,46 +1147,28 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         for run in paragraph.runs:
             run.font.size = Pt(18)
 
-    slide = prs.slides.add_slide(prs.slide_layouts[5])
-    slide.shapes.title.text = 'IOE chipping MRB summary'
-    for paragraph in slide.shapes.title.text_frame.paragraphs:
-        for run in paragraph.runs:
-            run.font.size = Pt(22)
-
-    summary_links = _add_df_to_slide(
-        slide,
-        summary_df,
-        title=None,
-        left=Inches(0.2),
-        top=Inches(1.1),
-        width=Inches(12.9),
-        height=Inches(4.9),
-        font_size=Pt(12),
-        link_col='LOT7_WID3',
-        row_style_fn=_summary_row_style,
-    )
+    overview_slide, overview_links = (None, {})
+    if len(summary_df) > 15:
+        overview_slide, overview_links = _add_detailed_failure_overview_slide(prs, pd.DataFrame(summary_rows), product_name)
+    summary_links = _add_wafer_summary_slides(prs, summary_df, product_name, tested_wafers_only)
 
     wafer_target_slides = {}
 
-    for lot7_wid3, wafer_df in wafer_groups:
-        sdhmt_whole, sdhmt_bottom, sdhmt_top = _count_fails(wafer_df, 'SDHMT FB', 1591)
-        class_whole, class_bottom, class_top = _count_fails(wafer_df, 'Class FB', 1594)
-        combined_mask = wafer_df.apply(_is_combined_fail, axis=1)
-        combined_whole = int(combined_mask.sum())
-        combined_bottom = int((combined_mask & wafer_df['Y_LOCATION'].apply(_is_bottom_half)).sum())
-        combined_top = int((combined_mask & wafer_df['Y_LOCATION'].apply(_is_top_half)).sum())
+    for wafer_number, (lot7_wid3, wafer_df) in enumerate(wafer_groups, start=1):
+        summary_row = summaries_by_wafer[lot7_wid3]
+        print(f'Plotting wafer {wafer_number}/{len(wafer_groups)}: {lot7_wid3}', flush=True)
 
         sdhmt_fb_fig = Path(output_dir) / f'{lot7_wid3}_sdhmt_fb.png'
         class_fb_fig = Path(output_dir) / f'{lot7_wid3}_class_fb.png'
         combo_fig = Path(output_dir) / f'{lot7_wid3}_combo.png'
 
         _draw_ioe_map(str(sdhmt_fb_fig), active_dies, wafer_df, f'{lot7_wid3} SDHMT Map', _sdhmt_map_style)
-        _draw_ioe_map(str(class_fb_fig), active_dies, wafer_df, f'{lot7_wid3} Class Map', _class_map_style)
+        _draw_ioe_map(str(class_fb_fig), active_dies, wafer_df, f'{lot7_wid3} Class Map', _class_map_style, test_name='Class')
         _draw_ioe_combined_map(str(combo_fig), active_dies, wafer_df, f'{lot7_wid3} Combined Map')
 
         slide1 = prs.slides.add_slide(prs.slide_layouts[5])
         wafer_target_slides[lot7_wid3] = slide1
-        slide1.shapes.title.text = f'IOE {lot7_wid3} SDHMT result'
+        slide1.shapes.title.text = f'{product_name} {lot7_wid3} SDHMT result'
         for paragraph in slide1.shapes.title.text_frame.paragraphs:
             for run in paragraph.runs:
                 run.font.size = Pt(18)
@@ -898,22 +1176,19 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         _add_map_legend(
             slide1,
             'Legend',
-            [('FB1591 fail dot', SDHMT_FAIL_COLOR, MSO_SHAPE.OVAL), ('Bin1 dot', BIN1_DOT_COLOR, MSO_SHAPE.OVAL), ('Other bins / untested cell', '#D3D3D3')],
+            [('IB15: FB1590-1599', SDHMT_FAIL_COLOR, MSO_SHAPE.ISOSCELES_TRIANGLE),
+             ('IB15: other / no FB', SDHMT_FAIL_COLOR, 'v'),
+             ('IB36', SDHMT_FAIL_COLOR, MSO_SHAPE.DIAMOND),
+             ('Bin1 dot', BIN1_DOT_COLOR, MSO_SHAPE.OVAL), ('Other bins / untested cell', '#D3D3D3')],
             left=Inches(10.1),
             top=Inches(2.2),
             width=Inches(2.5),
         )
-        tx1 = slide1.shapes.add_textbox(Inches(0.45), Inches(6.68), Inches(12.3), Inches(0.45))
-        tx1.text_frame.text = (
-            f'SDHMT FB1591 whole wafer fails: {sdhmt_whole} | '
-            f'bottom half: {sdhmt_bottom} | top half: {sdhmt_top}'
-        )
-        for paragraph in tx1.text_frame.paragraphs:
-            for run in paragraph.runs:
-                run.font.size = Pt(14)
+        tx1 = slide1.shapes.add_textbox(Inches(0.45), Inches(6.68), Inches(12.3), Inches(0.7))
+        _set_wafer_result_caption(tx1.text_frame, summary_row, 'SDHMT')
 
         slide2 = prs.slides.add_slide(prs.slide_layouts[5])
-        slide2.shapes.title.text = f'IOE {lot7_wid3} Class result'
+        slide2.shapes.title.text = f'{product_name} {lot7_wid3} Class result'
         for paragraph in slide2.shapes.title.text_frame.paragraphs:
             for run in paragraph.runs:
                 run.font.size = Pt(18)
@@ -921,22 +1196,19 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         _add_map_legend(
             slide2,
             'Legend',
-            [('FB1594 fail dot', CLASS_FAIL_COLOR, MSO_SHAPE.OVAL), ('Bin1 dot', BIN1_DOT_COLOR, MSO_SHAPE.OVAL), ('Other bins / untested cell', '#D3D3D3')],
+            [('IB15: FB1590-1599', CLASS_FAIL_COLOR, MSO_SHAPE.ISOSCELES_TRIANGLE),
+             ('IB15: other / no FB', CLASS_FAIL_COLOR, 'v'),
+             ('IB36', CLASS_FAIL_COLOR, MSO_SHAPE.DIAMOND),
+             ('Bin1 dot', BIN1_DOT_COLOR, MSO_SHAPE.OVAL), ('Other bins / untested cell', '#D3D3D3')],
             left=Inches(10.1),
             top=Inches(2.2),
             width=Inches(2.5),
         )
-        tx2 = slide2.shapes.add_textbox(Inches(0.45), Inches(6.68), Inches(12.3), Inches(0.45))
-        tx2.text_frame.text = (
-            f'Class FB1594 whole wafer fails: {class_whole} | '
-            f'bottom half: {class_bottom} | top half: {class_top}'
-        )
-        for paragraph in tx2.text_frame.paragraphs:
-            for run in paragraph.runs:
-                run.font.size = Pt(14)
+        tx2 = slide2.shapes.add_textbox(Inches(0.45), Inches(6.68), Inches(12.3), Inches(0.7))
+        _set_wafer_result_caption(tx2.text_frame, summary_row, 'Class')
 
         slide3 = prs.slides.add_slide(prs.slide_layouts[5])
-        slide3.shapes.title.text = f'IOE {lot7_wid3} SDHMT+Class result'
+        slide3.shapes.title.text = f'{product_name} {lot7_wid3} SDHMT+Class result'
         for paragraph in slide3.shapes.title.text_frame.paragraphs:
             for run in paragraph.runs:
                 run.font.size = Pt(18)
@@ -944,37 +1216,50 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
         _add_map_legend(
             slide3,
             'Legend',
-            [('SDHMT FB1591 dot', SDHMT_FAIL_COLOR, MSO_SHAPE.OVAL), ('Class FB1594 dot', CLASS_FAIL_COLOR, MSO_SHAPE.OVAL), ('Bin1 dot', BIN1_DOT_COLOR, MSO_SHAPE.OVAL), ('Other bins / untested cell', '#D3D3D3')],
+            [('SDHMT IB15 FB159x', SDHMT_FAIL_COLOR, MSO_SHAPE.ISOSCELES_TRIANGLE),
+             ('SDHMT IB15 other/no FB', SDHMT_FAIL_COLOR, 'v'),
+             ('SDHMT IB36', SDHMT_FAIL_COLOR, MSO_SHAPE.DIAMOND),
+             ('Class IB15 FB159x', CLASS_FAIL_COLOR, MSO_SHAPE.ISOSCELES_TRIANGLE),
+             ('Class IB15 other/no FB', CLASS_FAIL_COLOR, 'v'),
+             ('Class IB36', CLASS_FAIL_COLOR, MSO_SHAPE.DIAMOND),
+             ('Bin1 dot', BIN1_DOT_COLOR, MSO_SHAPE.OVAL), ('Other bins / untested cell', '#D3D3D3')],
             left=Inches(10.1),
             top=Inches(2.0),
             width=Inches(2.55),
         )
-        tx3 = slide3.shapes.add_textbox(Inches(0.45), Inches(6.68), Inches(12.3), Inches(0.45))
-        tx3.text_frame.text = (
-            f'SDHMT FB1591 + Class FB1594 whole wafer fails: {combined_whole} | '
-            f'bottom half: {combined_bottom} | top half: {combined_top}'
-        )
-        for paragraph in tx3.text_frame.paragraphs:
-            for run in paragraph.runs:
-                run.font.size = Pt(14)
+        tx3 = slide3.shapes.add_textbox(Inches(0.45), Inches(6.68), Inches(12.3), Inches(0.7))
+        _set_wafer_result_caption(tx3.text_frame, summary_row, 'Combined')
 
         for fig_path in [sdhmt_fb_fig, class_fb_fig, combo_fig]:
             if fig_path.exists():
                 fig_path.unlink()
 
-    for lot7_wid3, run in summary_links.items():
+    for lot7_wid3, (summary_slide, run) in summary_links.items():
         target_slide = wafer_target_slides.get(lot7_wid3)
         if target_slide is None:
             continue
-        add_internal_link(run, slide, target_slide)
+        add_internal_link(run, summary_slide, target_slide)
         run.font.underline = True
         run.font.color.rgb = RGBColor(0, 0, 255)
 
+    for lot7_wid3, run in overview_links.items():
+        target_slide = wafer_target_slides.get(lot7_wid3)
+        if target_slide is not None:
+            add_internal_link(run, overview_slide, target_slide)
+            run.font.underline = True
+            run.font.color.rgb = RGBColor(0, 0, 255)
+
+    if combined_maps_only:
+        retain_combined_map_slides(prs)
     prs.save(output_ppt)
     return {
         'output_ppt': str(output_ppt),
-        'wafer_count': int(len(summary_rows)),
-        'mdk_outputs': mdk_outputs,
+        'wafer_count': len(wafer_groups),
+        'total_wafer_count': total_wafer_count,
+        'excluded_zero_test_wafers': total_wafer_count - len(wafer_groups),
+        'mdk_outputs': [],
         'summary_rows': summary_rows,
+        'summary_sheet': summary_sheet,
+        'final_workbook': str(final_workbook),
     }
 

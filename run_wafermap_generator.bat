@@ -1,8 +1,8 @@
 @echo off
-title IOE SDHMT Class Wafer-Map Generator
+title Wafer Test Result Analyzer - SDHMT and Class
 setlocal
 
-cd /d "c:\Users\singpeik\OneDrive - Intel Corporation\Desktop\.code\pocketflow-IOE-SDHMT-Class-wafermap-generator"
+cd /d "%~dp0"
 
 set "VENV_PATH=C:\venvs\pocketflow-IOE-SDHMT-Class-wafermap-generator"
 set "VENV_ACTIVATE=%VENV_PATH%\Scripts\activate.bat"
@@ -23,7 +23,7 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo Starting IOE SDHMT Class Wafer-Map Generator...
+echo Starting Wafer Test Result Analyzer - SDHMT and Class...
 echo Working directory: %cd%
 echo Using Python: %VIRTUAL_ENV%\Scripts\python.exe
 echo.

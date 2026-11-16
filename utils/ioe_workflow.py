@@ -1,18 +1,20 @@
 import json
 import re
+import os
+from tempfile import NamedTemporaryFile
 from decimal import Decimal, InvalidOperation
 from datetime import date
 from pathlib import Path
 
 import pandas as pd
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 from utils.file_io import read_yaml_config
 from utils.pyuber_client import execute_query
 from utils.data_wrangling import wrangle_results
 
 DEFAULT_IOE_WAFER_MAP_SOURCE = Path(
-    r"C:\Users\singpeik\OneDrive - Intel Corporation\Desktop\.code\pocketflow-IOE-SDHMT-Class-wafermap-generator\domain-knowledge\wafer-map\IOE wafer map file.xlsx"
+    "domain-knowledge/wafer-map/IOE wafer map file.xlsx"
 )
 
 
@@ -30,6 +32,8 @@ def add_date_stamp_to_path(path_like, separator="_"):
 
 
 DEFAULT_IOE_WAFER_MAP_OUTPUT = Path("domain-knowledge/wafer-map/ioe_wafer_map.json")
+DEFAULT_GPU_WAFER_MAP_SOURCE = Path("domain-knowledge/wafer-map/GPU wafer map file.xlsx")
+DEFAULT_GPU_WAFER_MAP_OUTPUT = Path("domain-knowledge/wafer-map/gpu_wafer_map.json")
 DEFAULT_ALL_PRODUCT_MAPS_OUTPUT = Path("domain-knowledge/wafer-map/all_product_maps.json")
 DEFAULT_OUTPUT_DIR = Path("outputs")
 DEFAULT_FINAL_WORKBOOK = add_date_stamp_to_path(DEFAULT_OUTPUT_DIR / "Final.xlsx")
@@ -38,10 +42,11 @@ DEFAULT_WLA_SDHMT_OUTPUT = Path("WLA lots SDHMT.xlsx")
 CATTS_CLEANED_SHEET = "CATTS-cleaned"
 VID_SHEET = "VID"
 WLA_LOTS_SHEET = "WLA lots"
-VID_TO_IOE_WLA_SHEET = "VID to IOE&WLA"
+VID_TO_IOE_WLA_SHEET = "VID to Wafer&WLA"
 VID_TO_WLA_SHEET = "VID to WLA"
 WLA_SDHMT_SHEET = "WLA lots SDHMT"
 AQUA_CLASS_SHEET = "AQUA class_7820"
+AQUA_CLASS_SELECTION_FLAGS = ('LATO_Valid_Flag', 'Operation_Final_Latest_Flag')
 CATTS_REQUIRED_COLUMNS = [
     "FAB_LOT",
     "FAB_WAFER",
@@ -91,12 +96,12 @@ LONG_WAFER_ID_FIELDS = ["WAFER_SCRIBE"]
 def normalize_lot7_wid3(user_input):
     raw_value = str(user_input or "").strip().upper()
     if not raw_value:
-        raise ValueError("IOE Lot7_WID3 is required.")
+        raise ValueError("Wafer Lot7_WID3 is required.")
 
     match = re.match(r"^([A-Z0-9]{7,8})[_\-\s]?([0-9]{1,3})$", raw_value)
     if not match:
         raise ValueError(
-            "Expected IOE wafer input in the format LOT7_WID3 or LOT8_WID3, "
+            "Expected wafer input in the format LOT7_WID3 or LOT8_WID3, "
             "for example C442Y19_243 or C525Y9K0_102."
         )
 
@@ -109,7 +114,7 @@ def normalize_lot7_wid3(user_input):
 def normalize_lot7_wid3_list(user_input):
     raw_value = str(user_input or "").strip().upper()
     if not raw_value:
-        raise ValueError("At least one IOE Lot7_WID3 is required.")
+        raise ValueError("At least one wafer Lot7_WID3 is required.")
 
     tokens = [token for token in re.split(r"[\s,;]+", raw_value) if token]
     normalized_items = [normalize_lot7_wid3(token) for token in tokens]
@@ -372,10 +377,16 @@ def _analyze_true_vid_quality(series):
 
     normalized_series = true_vid_series.map(_normalize_visual_id)
     # Accept 13-character alphanumeric OR pure 13-digit numeric format
-    is_valid_format_mask = normalized_series.map(
-        lambda value: bool(re.fullmatch(r"[\dA-Z]{13}", str(value or "").upper()))
+    is_valid_format_mask = pd.Series(
+        [bool(re.fullmatch(r"[\dA-Z]{13}", str(value or "").upper())) for value in normalized_series],
+        index=normalized_series.index,
+        dtype=bool,
     )
-    precision_loss_mask = true_vid_series.map(_looks_like_precision_lost_scientific_notation)
+    precision_loss_mask = pd.Series(
+        [_looks_like_precision_lost_scientific_notation(value) for value in true_vid_series],
+        index=true_vid_series.index,
+        dtype=bool,
+    )
 
     valid_mask = is_valid_format_mask & ~precision_loss_mask
     invalid_values = true_vid_series[~valid_mask]
@@ -599,9 +610,14 @@ def _load_existing_ioe_wafer_map(target_path):
     return payload
 
 
-def build_ioe_wafer_map(source_path=None, output_path=None, all_maps_path=None, force_rebuild=False):
-    source = Path(source_path or DEFAULT_IOE_WAFER_MAP_SOURCE)
-    target = Path(output_path or DEFAULT_IOE_WAFER_MAP_OUTPUT)
+def build_ioe_wafer_map(source_path=None, output_path=None, all_maps_path=None, force_rebuild=False, map_name="IOE"):
+    map_name = str(map_name).strip().upper()
+    if map_name not in {"IOE", "GPU"}:
+        raise ValueError("Wafer geometry must be IOE or GPU.")
+    default_source = DEFAULT_GPU_WAFER_MAP_SOURCE if map_name == "GPU" else DEFAULT_IOE_WAFER_MAP_SOURCE
+    default_output = DEFAULT_GPU_WAFER_MAP_OUTPUT if map_name == "GPU" else DEFAULT_IOE_WAFER_MAP_OUTPUT
+    source = Path(source_path or default_source)
+    target = Path(output_path or default_output)
     all_maps_target = Path(all_maps_path or DEFAULT_ALL_PRODUCT_MAPS_OUTPUT)
 
     # Prefer a previously generated IOE map JSON for stable, repeatable runs.
@@ -611,20 +627,26 @@ def build_ioe_wafer_map(source_path=None, output_path=None, all_maps_path=None, 
         existing_payload = _load_existing_ioe_wafer_map(target)
 
     if existing_payload is not None:
+        if existing_payload["map_name"] != map_name:
+            raise ValueError(f"Expected {map_name} geometry, but {target} contains {existing_payload['map_name']}.")
         payload = existing_payload
         payload["build_mode"] = "reused_json"
     elif source.exists():
         df = pd.read_excel(source)
 
-        wafer_col = _find_column(df, ["FAB_WAFER", "WAFER", "WAFER_ID"], fallback_index=1)
         x_col = _find_column(df, ["X_LOCATION", "X", "DIE_X"], fallback_index=2)
         y_col = _find_column(df, ["Y_LOCATION", "Y", "DIE_Y"], fallback_index=3)
 
-        working = df[[wafer_col, x_col, y_col]].copy()
-        working.columns = ["FAB_WAFER", "X_LOCATION", "Y_LOCATION"]
+        wafer_columns = [col for col in df.columns if _normalize_column_name(col) in {"FAB_WAFER", "WAFER", "WAFER_ID"}]
+        wafer_count = int(df[wafer_columns[0]].nunique()) if wafer_columns else 1
+        working = df[[x_col, y_col]].copy()
+        working.columns = ["X_LOCATION", "Y_LOCATION"]
         working["X_LOCATION"] = pd.to_numeric(working["X_LOCATION"], errors="coerce")
         working["Y_LOCATION"] = pd.to_numeric(working["Y_LOCATION"], errors="coerce")
-        working = working.dropna(subset=["X_LOCATION", "Y_LOCATION"])
+        if working.empty or working.isna().any().any():
+            raise ValueError(f"{map_name} geometry must contain valid X/Y coordinates on every row.")
+        if ((working % 1) != 0).any().any():
+            raise ValueError(f"{map_name} geometry coordinates must be integers.")
         working["X_LOCATION"] = working["X_LOCATION"].astype(int)
         working["Y_LOCATION"] = working["Y_LOCATION"].astype(int)
 
@@ -634,9 +656,9 @@ def build_ioe_wafer_map(source_path=None, output_path=None, all_maps_path=None, 
         )
 
         payload = {
-            "map_name": "IOE",
+            "map_name": map_name,
             "source_file": str(source),
-            "wafer_count": int(working["FAB_WAFER"].nunique()),
+            "wafer_count": wafer_count,
             "active_die_count": len(active_dies),
             "active_dies": [[x, y] for x, y in active_dies],
             "build_mode": "rebuilt_from_source",
@@ -645,11 +667,13 @@ def build_ioe_wafer_map(source_path=None, output_path=None, all_maps_path=None, 
         payload = _load_existing_ioe_wafer_map(target)
         if payload is None:
             raise FileNotFoundError(
-                f"IOE wafer map source file not found: {source}. "
-                f"Also could not find existing IOE map JSON at: {target}"
+                f"{map_name} wafer map source file not found: {source}. "
+                f"Also could not find existing {map_name} map JSON at: {target}"
             )
         payload["build_mode"] = "reused_json"
 
+    if not payload["active_dies"]:
+        raise ValueError(f"{map_name} geometry contains no active dies.")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -659,7 +683,7 @@ def build_ioe_wafer_map(source_path=None, output_path=None, all_maps_path=None, 
         all_maps_target.parent.mkdir(parents=True, exist_ok=True)
         maps_payload = {}
 
-    maps_payload["IOE"] = {"active_dies": payload["active_dies"]}
+    maps_payload[map_name] = {"active_dies": payload["active_dies"]}
     all_maps_target.write_text(json.dumps(maps_payload, indent=2), encoding="utf-8")
 
     return payload
@@ -670,23 +694,29 @@ def collect_ioe_user_inputs(initial_dir=None):
         import tkinter as tk
         from tkinter import filedialog, messagebox
     except ImportError as exc:
-        raise RuntimeError("Tkinter is required for the IOE workflow UI.") from exc
+        raise RuntimeError("Tkinter is required for the wafer workflow UI.") from exc
 
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
 
     dialog = tk.Toplevel(root)
-    dialog.title("IOE Wafer Selection")
+    dialog.title("Wafer Test Result Analyzer - Wafer Selection")
     dialog.attributes("-topmost", True)
-    dialog.geometry("520x340+200+200")
+    dialog.geometry("560x520+200+200")
 
     selection = {"value": None}
+    product = tk.StringVar(value="IOE")
+    product_frame = tk.Frame(dialog)
+    product_frame.pack(fill="x", padx=12, pady=(12, 0))
+    tk.Label(product_frame, text="Wafer geometry:").pack(side="left")
+    for map_name in ("IOE", "GPU"):
+        tk.Radiobutton(product_frame, text=map_name, variable=product, value=map_name).pack(side="left", padx=8)
 
     instruction = tk.Label(
         dialog,
         text=(
-            "Please input the IOE wafer list that you want for analysis.\n\n"
+            "Please input the wafer list that you want for analysis.\n\n"
             "Acceptable input methods:\n"
             "1. Single Lot7_WID3: C442Y19_017\n"
             "2. Single Lot8_WID3: C525Y9K0_102 -> auto-convert to C525Y9K_102\n"
@@ -711,6 +741,7 @@ def collect_ioe_user_inputs(initial_dir=None):
 
     def submit_selection():
         selection["value"] = input_box.get("1.0", tk.END).strip()
+        selection["product"] = product.get()
         dialog.destroy()
 
     def cancel_selection():
@@ -726,17 +757,19 @@ def collect_ioe_user_inputs(initial_dir=None):
     lot7_wid3_input = selection["value"]
     if lot7_wid3_input is None:
         root.destroy()
-        raise RuntimeError("User cancelled IOE Lot7_WID3 input.")
+        raise RuntimeError("User cancelled wafer Lot7_WID3 input.")
 
     normalized = normalize_lot7_wid3_list(lot7_wid3_input)
+    normalized["product"] = selection["product"]
+    product_name = normalized["product"]
 
     messagebox.showinfo(
         "CATTS Raw Report",
         (
             "1. Go to CATTS --> Extended report --> MRB PRT Data extract reports --> "
-            "QueryUnitData_UsingWafer --> input the IOE wafers with Lot7_WID3 --> "
-            "download all IOE wafers die index report to get every IOE die index for accurate ULT data pull.\n\n"
-            "2. Go to CATTS --> Query --> lot to unit integration --> input all IOE die index from step 1 --> "
+            f"QueryUnitData_UsingWafer --> input the {product_name} wafers with Lot7_WID3 --> "
+            f"download all {product_name} wafers die index report to get every die index for accurate ULT data pull.\n\n"
+            f"2. Go to CATTS --> Query --> lot to unit integration --> input all {product_name} die index from step 1 --> "
             "make sure to select and manually type ACW with 2 operations: 852060 and 216365 --> "
             "download raw Excel report, then upload it into this app."
         ),
@@ -1038,6 +1071,105 @@ def fetch_sdhmt_for_wla_lots(summary, config_path="config.yaml", query_path="que
     return merged_df, sdhmt_export_df, step4_summary
 
 
+def consolidate_final_workbooks(input_paths, output_path):
+    paths = [Path(path) for path in input_paths]
+    output = Path(output_path)
+    if not paths:
+        raise ValueError('At least one finalized workbook is required.')
+    if output.resolve() in {path.resolve() for path in paths}:
+        raise ValueError('Consolidated output must not overwrite an input workbook.')
+    if output.exists():
+        raise FileExistsError(f'Consolidated output already exists: {output}')
+    sheets = {}
+    source_rows = []
+    for path in paths:
+        with pd.ExcelFile(path) as source:
+            if CATTS_CLEANED_SHEET not in source.sheet_names:
+                raise ValueError(f'{path} does not contain {CATTS_CLEANED_SHEET}.')
+            for name in source.sheet_names:
+                if name == 'Result Summary':
+                    continue
+                frame = pd.read_excel(source, sheet_name=name)
+                sheets.setdefault(name, []).append(frame)
+                if name == CATTS_CLEANED_SHEET:
+                    source_rows.append({'Source Workbook': path.name, 'Die Rows': len(frame)})
+    cleaned = pd.concat(sheets[CATTS_CLEANED_SHEET], ignore_index=True)
+    wafer_keys = cleaned['FAB_LOT'].astype(str).str.strip().str.upper().str[:7] + '_' + _normalize_short_wid_series(cleaned['FAB_WAFER'], 'FAB_WAFER')
+    def die_key(row):
+        wafer = wafer_keys.loc[row.name]
+        if pd.notna(row.get('X_LOCATION')) and pd.notna(row.get('Y_LOCATION')):
+            return (wafer, 'xy', int(row['X_LOCATION']), int(row['Y_LOCATION']))
+        for column in ('INTEL_DIE_INDEX', 'VISUAL_ID'):
+            value = row.get(column)
+            if pd.notna(value) and str(value).strip():
+                return (wafer, column, str(value).strip())
+        return (wafer, 'row', row.name)
+    keys = cleaned.apply(die_key, axis=1)
+    cleaned = cleaned.loc[~keys.duplicated(keep='last')].copy()
+    sheets[CATTS_CLEANED_SHEET] = [cleaned]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    workbook = Workbook(write_only=True)
+    temporary_path = None
+    try:
+        for name, frames in sheets.items():
+            merged = pd.concat(frames, ignore_index=True)
+            if name == VID_SHEET and 'VISUAL_ID' in merged.columns:
+                merged = merged.drop_duplicates(subset=['VISUAL_ID'], keep='last')
+            sheet = workbook.create_sheet(name)
+            sheet.append(list(merged.columns))
+            for values in merged.itertuples(index=False, name=None):
+                sheet.append([None if pd.isna(value) else value for value in values])
+        source_name = 'Consolidation Sources'
+        while source_name in workbook.sheetnames:
+            source_name += '_'
+        sources = workbook.create_sheet(source_name)
+        sources.append(['Source Workbook', 'Die Rows'])
+        for row in source_rows:
+            sources.append([row['Source Workbook'], row['Die Rows']])
+        with NamedTemporaryFile(dir=output.parent, suffix='.xlsx', delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+        workbook.save(temporary_path)
+        workbook.close()
+        os.replace(temporary_path, output)
+    finally:
+        workbook.close()
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+    return {'output_workbook': str(output), 'source_workbooks': [str(path) for path in paths],
+            'die_rows': len(cleaned), 'duplicate_die_rows_removed': len(keys) - len(cleaned),
+            'wafer_count': int(wafer_keys.loc[cleaned.index].nunique())}
+
+
+def select_latest_aqua_class_rows(aqua_df):
+    if aqua_df.empty:
+        return aqua_df.copy()
+    flags = AQUA_CLASS_SELECTION_FLAGS
+    missing = [column for column in flags if column not in aqua_df.columns]
+    if missing:
+        raise ValueError(
+            'AQUA Class results lack authoritative validity/latest flags. '
+            f'Refetch Class data with these columns: {", ".join(missing)}'
+        )
+    selected = aqua_df.copy()
+    if 'Operation' in selected.columns:
+        selected = selected.loc[pd.to_numeric(selected['Operation'], errors='coerce').eq(7820)].copy()
+    for column in flags:
+        affirmative = selected[column].astype(str).str.strip().str.upper().isin(['Y', 'YES', 'TRUE', '1', '1.0'])
+        selected = selected.loc[affirmative].copy()
+    selected = selected.dropna(subset=['Visual_ID'])
+    selected['Visual_ID'] = selected['Visual_ID'].map(_normalize_visual_id)
+    selected = selected.loc[selected['Visual_ID'].ne('')].copy()
+    bin_columns = ['Unit_Interface_Bin', 'Unit_Functional_Bin']
+    bin_values = selected[bin_columns].apply(pd.to_numeric, errors='raise')
+    conflicts = bin_values.groupby(selected['Visual_ID']).nunique(dropna=False).gt(1).any(axis=1)
+    if conflicts.any():
+        raise ValueError(
+            f'AQUA returned conflicting final-latest Class bins for {int(conflicts.sum())} VID(s). '
+            'Resolve the conflicting authoritative records before reporting.'
+        )
+    return selected.drop_duplicates(subset=['Visual_ID'], keep='first')
+
+
 def apply_aqua_class_bins_to_final_workbook(final_workbook_path, aqua_workbook_path=None, aqua_df=None, aqua_sheet_name=AQUA_CLASS_SHEET):
     final_workbook = Path(final_workbook_path)
     if not final_workbook.exists():
@@ -1075,9 +1207,8 @@ def apply_aqua_class_bins_to_final_workbook(final_workbook_path, aqua_workbook_p
         )
 
     lookup_df = (
-        aqua_df[required_aqua_columns]
+        select_latest_aqua_class_rows(aqua_df)[required_aqua_columns]
         .dropna(subset=["Visual_ID"])
-        .drop_duplicates(subset=["Visual_ID"], keep="first")
         .rename(
             columns={
                 "Unit_Interface_Bin": "Class IB",

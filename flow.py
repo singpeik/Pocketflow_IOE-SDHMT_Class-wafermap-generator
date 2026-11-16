@@ -20,7 +20,7 @@ def create_pyuber_flow():
 
 
 def create_ioe_flow(stop_after_step=None):
-    """Create and return the IOE intake workflow."""
+    """Create and return the shared IOE/GPU wafer test result workflow."""
     generate_ioe_map = GenerateIOEWaferMapNode()
     collect_inputs = CollectIOEInputsNode()
     filter_raw_report = FilterCATTSRawReportNode()
@@ -28,15 +28,15 @@ def create_ioe_flow(stop_after_step=None):
     fetch_class = FetchClassDataNode()
     generate_mrb_report = GenerateIOEMRBReportNode()
 
-    generate_ioe_map >> collect_inputs >> filter_raw_report >> fetch_sdhmt
+    collect_inputs >> generate_ioe_map >> filter_raw_report >> fetch_sdhmt
 
     if stop_after_step == 4:
-        return Flow(start=generate_ioe_map)
+        return Flow(start=collect_inputs)
 
     fetch_sdhmt >> fetch_class
 
     if stop_after_step == 5:
-        return Flow(start=generate_ioe_map)
+        return Flow(start=collect_inputs)
 
     fetch_class - "default" >> generate_mrb_report
-    return Flow(start=generate_ioe_map)
+    return Flow(start=collect_inputs)

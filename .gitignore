@@ -273,3 +273,16 @@ secret.txt
 *.bak
 *.orig
 
+# --- Source-only publication safety (overrides earlier whitelists) ---
+config.yaml
+data_process_details.yaml
+query.sql
+utils/IntelChain.pem
+domain-knowledge/
+logs/
+*.env
+*.local
+*.override
+config.local.*
+credentials.*
+
