@@ -733,6 +733,7 @@ class GenerateIOEMRBReportNode(Node):
             ),
             "output_dir": output_dir,
             "mrb_ppt_output": requested_ppt_output or default_ppt_output,
+            "selected_wafer_count": summary.get("selected_wafer_count"),
         }
 
     def exec(self, prep_res):
@@ -741,6 +742,7 @@ class GenerateIOEMRBReportNode(Node):
             ioe_map_path=prep_res["ioe_map_path"],
             output_ppt_path=prep_res["mrb_ppt_output"],
             output_dir=prep_res["output_dir"],
+            selected_wafer_count=prep_res["selected_wafer_count"],
         )
         print(
             f"Generated Step 6 wafer test result PPT for {result['wafer_count']} wafer(s) at {result['output_ppt']}."

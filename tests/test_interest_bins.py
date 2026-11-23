@@ -2,24 +2,29 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.colors import to_rgba
 from matplotlib.markers import MarkerStyle
+from PIL import Image
 from pptx import Presentation
 from openpyxl import load_workbook
 
+import main as workflow_main
 from flow import create_ioe_flow
 from nodes import CollectIOEInputsNode, GenerateIOEMRBReportNode, GenerateIOEWaferMapNode
 from utils.ioe_workflow import (
     VID_TO_IOE_WLA_SHEET,
+    _apply_short_wid_excel_format,
     _replace_excel_sheet,
     build_ioe_wafer_map,
+    collect_ioe_user_inputs,
     consolidate_final_workbooks,
     normalize_lot7_wid3,
     normalize_lot7_wid3_list,
+    parse_catts_raw_report,
 )
 from utils.reporting import (
     CLASS_FAIL_COLOR,
@@ -44,6 +49,167 @@ from utils.reporting import (
     retain_combined_map_slides,
     add_internal_link,
 )
+
+
+class WorkbookSafetyTests(unittest.TestCase):
+    def test_batch_outputs_are_isolated_and_existing_files_are_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            existing = root / workflow_main.DEFAULT_FINAL_WORKBOOK.name
+            existing.write_bytes(b'previous result')
+            runs = [workflow_main._prepare_run_outputs(root) for _ in range(2)]
+            self.assertNotEqual(runs[0]['output_dir'], runs[1]['output_dir'])
+            for run in runs:
+                self.assertEqual(Path(run['final_workbook']).parent, Path(run['output_dir']))
+                self.assertEqual(Path(run['aqua_output']).parent, Path(run['output_dir']))
+                self.assertTrue(Path(run['output_dir']).is_dir())
+                self.assertIsNone(run['mrb_ppt_output'])
+            self.assertEqual(existing.read_bytes(), b'previous result')
+
+            for name in ('final_workbook', 'aqua_output', 'mrb_ppt_output'):
+                with self.subTest(output=name):
+                    with self.assertRaisesRegex(FileExistsError, 'Output already exists'):
+                        workflow_main._prepare_run_outputs(root, **{name: existing})
+                    self.assertEqual(existing.read_bytes(), b'previous result')
+
+    def test_main_passes_isolated_paths_to_workflow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch('sys.argv', ['main.py', '--output-dir', directory]), \
+                 patch('main.create_ioe_flow') as create_flow:
+                workflow_main.main()
+            params = create_flow.return_value.set_params.call_args.args[0]
+            self.assertEqual(Path(params['output_dir']).parent, Path(directory))
+            self.assertEqual(Path(params['final_workbook']).parent, Path(params['output_dir']))
+            self.assertEqual(Path(params['aqua_output']).parent, Path(params['output_dir']))
+            create_flow.return_value.run.assert_called_once()
+
+    def test_catts_sources_are_not_modified(self):
+        source_data = pd.DataFrame([{
+            'FAB_LOT': 'TESTLOT', 'FAB_WAFER': 1, 'X_LOCATION': 0, 'Y_LOCATION': 1,
+            'VISUAL_ID': '1234567890123', 'INTEL_DIE_INDEX': 'TEST_0_1',
+        }])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for suffix in ('.csv', '.xlsx'):
+                with self.subTest(suffix=suffix):
+                    source = root / ('source' + suffix)
+                    if suffix == '.csv':
+                        source_data.to_csv(source, index=False)
+                    else:
+                        source_data.to_excel(source, index=False)
+                    original = source.read_bytes()
+                    result, summary = parse_catts_raw_report(
+                        source, lot7_wid3_values=['TESTLOT_001'],
+                        output_dir=root / ('output' + suffix),
+                        final_workbook_path=root / ('final' + suffix + '.xlsx'),
+                    )
+                    self.assertEqual(source.read_bytes(), original)
+                    self.assertEqual(result['VISUAL_ID'].tolist(), ['1234567890123'])
+                    self.assertFalse(summary['visual_id_excel_formatting']['applied'])
+
+    def test_invalid_input_and_output_report_actionable_errors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'damaged.xlsx'
+            source.write_bytes(b'PK\x03\x04incomplete')
+            original = source.read_bytes()
+            with self.assertRaisesRegex(ValueError, 'CATTS report is damaged or incomplete'):
+                parse_catts_raw_report(source, lot7_wid3_values=['TESTLOT_001'])
+            self.assertEqual(source.read_bytes(), original)
+            with self.assertRaisesRegex(ValueError, 'Output workbook is damaged'):
+                _replace_excel_sheet(source, 'sheet', pd.DataFrame({'value': [1]}))
+            self.assertEqual(source.read_bytes(), original)
+
+    def test_lossy_csv_vid_is_rejected_without_changing_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source.csv'
+            source.write_text(
+                'FAB_LOT,FAB_WAFER,X_LOCATION,Y_LOCATION,VISUAL_ID,INTEL_DIE_INDEX\n'
+                'TESTLOT,1,0,1,1.234E+12,TEST_0_1\n',
+                encoding='utf-8',
+            )
+            original = source.read_bytes()
+            with patch('tkinter.Tk'), patch('tkinter.messagebox.showwarning'):
+                with self.assertRaisesRegex(ValueError, 'VID check failed'):
+                    parse_catts_raw_report(source, lot7_wid3_values=['TESTLOT_001'])
+            self.assertEqual(source.read_bytes(), original)
+
+    def test_input_cannot_be_used_as_final_workbook(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source.xlsx'
+            pd.DataFrame([{
+                'FAB_LOT': 'TESTLOT', 'FAB_WAFER': 1, 'X_LOCATION': 0, 'Y_LOCATION': 1,
+                'VISUAL_ID': '1234567890123', 'INTEL_DIE_INDEX': 'TEST_0_1',
+            }]).to_excel(source, index=False)
+            original = source.read_bytes()
+            with self.assertRaisesRegex(ValueError, 'must be different files'):
+                parse_catts_raw_report(
+                    source, lot7_wid3_values=['TESTLOT_001'], final_workbook_path=source
+                )
+            self.assertEqual(source.read_bytes(), original)
+
+    def test_interrupted_workbook_saves_preserve_original(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workbook_path = Path(directory) / 'final.xlsx'
+            pd.DataFrame({'FAB_WAFER': [1]}).to_excel(
+                workbook_path, sheet_name='CATTS-cleaned', index=False
+            )
+            original = workbook_path.read_bytes()
+
+            def failing_save(workbook, path):
+                if hasattr(path, 'write'):
+                    path.write(b'incomplete')
+                else:
+                    Path(path).write_bytes(b'incomplete')
+                raise OSError('simulated interrupted save')
+
+            with patch('openpyxl.workbook.workbook.Workbook.save', failing_save):
+                with self.assertRaisesRegex(OSError, 'simulated interrupted save'):
+                    _replace_excel_sheet(workbook_path, 'new sheet', pd.DataFrame({'value': [1]}))
+                self.assertEqual(workbook_path.read_bytes(), original)
+                with self.assertRaisesRegex(OSError, 'simulated interrupted save'):
+                    _apply_short_wid_excel_format(workbook_path, 'CATTS-cleaned', ['FAB_WAFER'])
+                self.assertEqual(workbook_path.read_bytes(), original)
+            self.assertEqual(list(Path(directory).iterdir()), [workbook_path])
+
+
+class InputConfirmationTests(unittest.TestCase):
+    def test_rejecting_geometry_keeps_selection_open_until_confirmed(self):
+        callbacks = {}
+
+        def make_button(*args, **kwargs):
+            callbacks[kwargs['text']] = kwargs['command']
+            return MagicMock()
+
+        with patch('tkinter.Tk') as make_root, \
+             patch('tkinter.Toplevel') as make_dialog, \
+             patch('tkinter.StringVar') as make_product, \
+             patch('tkinter.Frame'), patch('tkinter.Label'), patch('tkinter.Radiobutton'), \
+             patch('tkinter.Text') as make_text, patch('tkinter.Button', side_effect=make_button), \
+             patch('tkinter.messagebox.askyesno', side_effect=[False, True]) as confirm, \
+             patch('tkinter.messagebox.showinfo'), \
+             patch('tkinter.filedialog.askopenfilename', return_value='report.csv') as select_file:
+            dialog = make_dialog.return_value
+            make_product.return_value.get.side_effect = ['IOE', 'GPU']
+            make_text.return_value.get.return_value = 'TESTLOT_001\n'
+
+            def submit_twice(_):
+                callbacks['OK']()
+                dialog.destroy.assert_not_called()
+                select_file.assert_not_called()
+                callbacks['OK']()
+                dialog.destroy.assert_called_once()
+
+            make_root.return_value.wait_window.side_effect = submit_twice
+            result = collect_ioe_user_inputs()
+
+        self.assertIn('IOE', confirm.call_args_list[0].args[1])
+        self.assertIn('GPU', confirm.call_args_list[1].args[1])
+        self.assertTrue(all(call.kwargs['parent'] is dialog for call in confirm.call_args_list))
+        self.assertEqual(result['product'], 'GPU')
+        self.assertEqual(result['lot7_wid3_values'], ['TESTLOT_001'])
+        self.assertEqual(result['raw_report_path'], 'report.csv')
+        select_file.assert_called_once()
 
 
 class InterestBinTests(unittest.TestCase):
@@ -313,12 +479,21 @@ class InterestBinTests(unittest.TestCase):
                     self.assertEqual(prep['map_name'], product)
                     node.post(shared, prep, {'map_name': product})
                     self.assertEqual(Path(shared['wafer_map_path']), path)
-                    shared['filtered_catts_raw_summary'] = {'final_workbook': str(workbook)}
+                    shared['filtered_catts_raw_summary'] = {
+                        'final_workbook': str(workbook), 'selected_wafer_count': 51,
+                    }
                     report_node = GenerateIOEMRBReportNode()
                     report_node.set_params({'output_dir': str(folder)})
                     report_prep = report_node.prep(shared)
                     self.assertEqual(Path(report_prep['ioe_map_path']), path)
+                    self.assertEqual(report_prep['selected_wafer_count'], 51)
                     self.assertIn(f'{product} MRB', Path(report_prep['mrb_ppt_output']).name)
+                    with patch('nodes.generate_ioe_mrb_summary_ppt', return_value={
+                        'wafer_count': 1, 'output_ppt': 'summary.pptx',
+                        'final_workbook': str(workbook), 'summary_sheet': 'Result Summary',
+                    }) as generate_report:
+                        report_node.exec(report_prep)
+                    self.assertEqual(generate_report.call_args.kwargs['selected_wafer_count'], 51)
 
     def test_failure_overview_is_one_page_and_excludes_non_failing_wafers(self):
         frame = pd.DataFrame([
@@ -534,6 +709,50 @@ class InterestBinTests(unittest.TestCase):
             self.assertTrue(all('ZEROTST_002' not in slide.shapes.title.text
                                 for slide in presentation.slides))
             self.assertTrue(presentation.slides[2].shapes.title.text.endswith(' SDHMT+Class result'))
+
+    def test_large_wafer_lists_plot_only_nonzero_test_percentage(self):
+        cases = [
+            (50, None, True, 50),
+            (51, None, True, 1),
+            (2, 51, True, 1),
+            (51, None, False, 0),
+        ]
+        for wafer_count, selected_count, has_tested_wafer, expected_plots in cases:
+            with self.subTest(wafer_count=wafer_count, selected_count=selected_count,
+                              has_tested_wafer=has_tested_wafer):
+                with tempfile.TemporaryDirectory() as directory:
+                    folder = Path(directory)
+                    workbook = folder / 'Final.xlsx'
+                    rows = [
+                        {'FAB_LOT': 'TESTLOT', 'FAB_WAFER': index, 'X_LOCATION': 0,
+                         'Y_LOCATION': 0, 'SDHMT IB': 1 if index == 1 and has_tested_wafer else 6}
+                        for index in range(1, wafer_count + 1)
+                    ]
+                    pd.DataFrame(rows).to_excel(workbook, sheet_name='CATTS-cleaned', index=False)
+                    map_path = folder / 'geometry.json'
+                    map_path.write_text(json.dumps({'map_name': 'GPU', 'active_dies': [[0, 0]]}),
+                                        encoding='utf-8')
+
+                    def draw_placeholder(path, *args, **kwargs):
+                        Image.new('RGB', (1, 1), 'white').save(path)
+
+                    with patch('utils.reporting._draw_ioe_map', side_effect=draw_placeholder) as draw_map, \
+                         patch('utils.reporting._draw_ioe_combined_map', side_effect=draw_placeholder) as draw_combined:
+                        result = generate_ioe_mrb_summary_ppt(
+                            workbook, map_path, folder / 'summary.pptx', folder,
+                            selected_wafer_count=selected_count,
+                        )
+                    self.assertEqual(result['wafer_count'], expected_plots)
+                    self.assertEqual(result['excluded_zero_test_wafers'], wafer_count - expected_plots)
+                    self.assertEqual(draw_map.call_count, expected_plots * 2)
+                    self.assertEqual(draw_combined.call_count, expected_plots)
+                    self.assertEqual(len(pd.read_excel(workbook, sheet_name='Result Summary')), wafer_count)
+                    presentation = Presentation(result['output_ppt'])
+                    map_titles = [slide.shapes.title.text for slide in presentation.slides
+                                  if slide.shapes.title and slide.shapes.title.text.endswith(' SDHMT result')]
+                    self.assertEqual(len(map_titles), expected_plots)
+                    if expected_plots == 1:
+                        self.assertTrue(map_titles[0].endswith('TESTLOT_001 SDHMT result'))
 
     def test_combined_only_redirects_links_and_preserves_summary_slides(self):
         presentation = Presentation()

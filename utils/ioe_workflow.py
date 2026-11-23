@@ -1,10 +1,13 @@
 import json
 import re
 import os
+import shutil
+from contextlib import contextmanager
 from tempfile import NamedTemporaryFile
 from decimal import Decimal, InvalidOperation
 from datetime import date
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 
 import pandas as pd
 from openpyxl import Workbook, load_workbook
@@ -235,15 +238,41 @@ def _ensure_parent_dir(path):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
 
 
-def _replace_excel_sheet(workbook_path, sheet_name, df):
+@contextmanager
+def _atomic_workbook_path(workbook_path, copy_existing=False):
     workbook = Path(workbook_path)
     _ensure_parent_dir(workbook)
-    if workbook.exists():
-        with pd.ExcelWriter(workbook, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
-            df.to_excel(writer, sheet_name=sheet_name, index=False)
-    else:
-        with pd.ExcelWriter(workbook, engine="openpyxl") as writer:
-            df.to_excel(writer, sheet_name=sheet_name, index=False)
+    temporary_path = None
+    try:
+        with NamedTemporaryFile(dir=workbook.parent, suffix=workbook.suffix, delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+        if copy_existing:
+            shutil.copyfile(workbook, temporary_path)
+        yield temporary_path
+        os.replace(temporary_path, workbook)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+def _replace_excel_sheet(workbook_path, sheet_name, df):
+    workbook = Path(workbook_path)
+    exists = workbook.exists()
+    try:
+        with _atomic_workbook_path(workbook, copy_existing=exists) as temporary_path:
+            if exists:
+                with temporary_path.open("r+b") as handle:
+                    with pd.ExcelWriter(handle, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
+                        df.to_excel(writer, sheet_name=sheet_name, index=False)
+            else:
+                with temporary_path.open("wb") as handle:
+                    with pd.ExcelWriter(handle, engine="openpyxl") as writer:
+                        df.to_excel(writer, sheet_name=sheet_name, index=False)
+    except BadZipFile as exc:
+        raise ValueError(
+            f"Output workbook is damaged: {workbook}. Preserve it and use a fresh "
+            "--final-workbook path or restore a valid backup."
+        ) from exc
 
 
 def _is_excel_file(path):
@@ -252,111 +281,6 @@ def _is_excel_file(path):
 
 def _is_csv_file(path):
     return Path(path).suffix.lower() == ".csv"
-
-
-def _format_catts_visual_id_excel_column(raw_report_path):
-    """Best-effort Excel formatting for CATTS VISUAL_ID to avoid scientific-notation display."""
-    raw_path = Path(raw_report_path)
-    supported_suffixes = {".xlsx", ".xlsm", ".xltx", ".xltm"}
-    if raw_path.suffix.lower() not in supported_suffixes:
-        return {
-            "applied": False,
-            "reason": f"unsupported Excel format for openpyxl: {raw_path.suffix}",
-        }
-
-    workbook = load_workbook(raw_path)
-    sheet = workbook[workbook.sheetnames[0]]
-
-    header_map = {
-        _normalize_column_name(cell.value): cell.column
-        for cell in sheet[1]
-        if cell.value is not None
-    }
-    visual_id_column = header_map.get("VISUAL_ID")
-    if visual_id_column is None:
-        # Fallback to CATTS convention where VISUAL_ID is usually column E.
-        visual_id_column = 5 if sheet.max_column >= 5 else None
-
-    if visual_id_column is None:
-        workbook.save(raw_path)
-        return {
-            "applied": False,
-            "reason": "unable to locate VISUAL_ID column",
-        }
-
-    formatted_cells = 0
-    for row in range(2, sheet.max_row + 1):
-        cell = sheet.cell(row=row, column=visual_id_column)
-        if cell.value in (None, ""):
-            continue
-        # Equivalent to Format Cells -> Number -> Decimal places: 0.
-        cell.number_format = "0"
-        formatted_cells += 1
-
-    workbook.save(raw_path)
-    return {
-        "applied": True,
-        "column_index": int(visual_id_column),
-        "formatted_cells": int(formatted_cells),
-        "reason": "ok",
-    }
-
-
-def _format_catts_visual_id_csv_column(raw_report_path):
-    """Best-effort VISUAL_ID normalization for CSV CATTS reports."""
-    raw_path = Path(raw_report_path)
-    frame = pd.read_csv(raw_path, dtype=str, keep_default_na=False)
-    if frame.empty:
-        frame.to_csv(raw_path, index=False)
-        return {
-            "applied": False,
-            "reason": "empty csv",
-        }
-
-    visual_id_column = "VISUAL_ID" if "VISUAL_ID" in frame.columns else (frame.columns[4] if len(frame.columns) >= 5 else None)
-    if visual_id_column is None:
-        frame.to_csv(raw_path, index=False)
-        return {
-            "applied": False,
-            "reason": "unable to locate VISUAL_ID column",
-        }
-
-    formatted_cells = 0
-
-    def _normalize_for_csv(value):
-        nonlocal formatted_cells
-        if value is None:
-            return value
-        raw_value = str(value).strip()
-        if not raw_value:
-            return raw_value
-        if "_" in raw_value:
-            return raw_value
-        normalized = _normalize_visual_id(raw_value)
-        if normalized is None:
-            return raw_value
-        formatted_cells += 1
-        return normalized
-
-    frame[visual_id_column] = frame[visual_id_column].map(_normalize_for_csv)
-    frame.to_csv(raw_path, index=False)
-    return {
-        "applied": True,
-        "column_index": int(list(frame.columns).index(visual_id_column) + 1),
-        "formatted_cells": int(formatted_cells),
-        "reason": "ok",
-    }
-
-
-def _format_catts_visual_id_source(raw_report_path):
-    if _is_excel_file(raw_report_path):
-        return _format_catts_visual_id_excel_column(raw_report_path)
-    if _is_csv_file(raw_report_path):
-        return _format_catts_visual_id_csv_column(raw_report_path)
-    return {
-        "applied": False,
-        "reason": f"unsupported CATTS report format: {Path(raw_report_path).suffix}",
-    }
 
 
 def _looks_like_precision_lost_scientific_notation(value):
@@ -435,27 +359,28 @@ def _warn_and_block_on_invalid_true_vids(raw_path, visual_id_quality):
 def _apply_short_wid_excel_format(workbook_path, sheet_name, short_wid_columns):
     workbook = load_workbook(workbook_path)
     if sheet_name not in workbook.sheetnames:
-        workbook.save(workbook_path)
+        workbook.close()
         return
+    try:
+        sheet = workbook[sheet_name]
+        header_map = {cell.value: cell.column for cell in sheet[1] if cell.value}
 
-    sheet = workbook[sheet_name]
-    header_map = {cell.value: cell.column for cell in sheet[1] if cell.value}
-
-    for column_name in short_wid_columns:
-        column_index = header_map.get(column_name)
-        if column_index is None:
-            continue
-
-        for row in range(2, sheet.max_row + 1):
-            cell = sheet.cell(row=row, column=column_index)
-            if cell.value in (None, ""):
+        for column_name in short_wid_columns:
+            column_index = header_map.get(column_name)
+            if column_index is None:
                 continue
 
-            normalized = _normalize_short_wid(cell.value, column_name)
-            cell.value = normalized
-            cell.number_format = "@"
+            for row in range(2, sheet.max_row + 1):
+                cell = sheet.cell(row=row, column=column_index)
+                if cell.value in (None, ""):
+                    continue
+                cell.value = _normalize_short_wid(cell.value, column_name)
+                cell.number_format = "@"
 
-    workbook.save(workbook_path)
+        with _atomic_workbook_path(workbook_path) as temporary_path:
+            workbook.save(temporary_path)
+    finally:
+        workbook.close()
 
 
 def _normalize_wla_lot7_pattern(value):
@@ -740,8 +665,17 @@ def collect_ioe_user_inputs(initial_dir=None):
     button_frame.pack(fill="x", padx=12, pady=(0, 12))
 
     def submit_selection():
+        selected_product = product.get()
+        if not messagebox.askyesno(
+            "Confirm top die geometry",
+            f"Selected top die geometry: {selected_product}\n\n"
+            "Is this selection correct?\n"
+            "Choose No to return and change it.",
+            parent=dialog,
+        ):
+            return
         selection["value"] = input_box.get("1.0", tk.END).strip()
-        selection["product"] = product.get()
+        selection["product"] = selected_product
         dialog.destroy()
 
     def cancel_selection():
@@ -771,16 +705,18 @@ def collect_ioe_user_inputs(initial_dir=None):
             f"download all {product_name} wafers die index report to get every die index for accurate ULT data pull.\n\n"
             f"2. Go to CATTS --> Query --> lot to unit integration --> input all {product_name} die index from step 1 --> "
             "make sure to select and manually type ACW with 2 operations: 852060 and 216365 --> "
-            "download raw Excel report, then upload it into this app."
+            "download the raw report, then select it in this app."
         ),
         parent=root,
     )
 
     raw_report_path = filedialog.askopenfilename(
         parent=root,
-        title="Select the CATTS raw excel report",
+        title="Select the CATTS raw report",
         initialdir=str(initial_dir) if initial_dir else None,
-        filetypes=[("Excel files", "*.xlsx *.xls")],
+        filetypes=[("CATTS reports", "*.xlsx *.xlsm *.xltx *.xltm *.csv"),
+                   ("Excel files", "*.xlsx *.xlsm *.xltx *.xltm"),
+                   ("CSV files", "*.csv")],
     )
     if not raw_report_path:
         root.destroy()
@@ -796,14 +732,7 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
     if not raw_path.exists():
         raise FileNotFoundError(f"CATTS raw report not found: {raw_path}")
 
-    visual_id_excel_formatting = {"applied": False, "reason": "not-run"}
-    try:
-        visual_id_excel_formatting = _format_catts_visual_id_source(raw_path)
-    except Exception as exc:
-        visual_id_excel_formatting = {
-            "applied": False,
-            "reason": f"formatting failed: {exc}",
-        }
+    visual_id_excel_formatting = {"applied": False, "reason": "source report is read-only"}
 
     if lot7_wid3_values:
         selected_tokens = [normalize_lot7_wid3(item)["lot7_wid3"] for item in lot7_wid3_values]
@@ -813,9 +742,17 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
         raise ValueError("At least one Lot7_WID3 selection is required for CATTS filtering.")
 
     if _is_excel_file(raw_path):
-        df = pd.read_excel(raw_path)
+        try:
+            with ZipFile(raw_path):
+                pass
+            df = pd.read_excel(raw_path, dtype={"VISUAL_ID": str})
+        except BadZipFile as exc:
+            raise ValueError(
+                f"CATTS report is damaged or incomplete: {raw_path}. "
+                "Select a valid report or download it again; the source was not modified."
+            ) from exc
     elif _is_csv_file(raw_path):
-        df = pd.read_csv(raw_path)
+        df = pd.read_csv(raw_path, dtype={"VISUAL_ID": str})
     else:
         raise ValueError(
             "CATTS raw report must be an Excel (.xlsx/.xlsm/.xltx/.xltm) or CSV (.csv) file."
@@ -897,6 +834,8 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
     wla_lot_patterns = sorted(filter(None, {_normalize_wla_lot7_pattern(value) for value in wla_lots}))
 
     final_workbook_path = Path(final_workbook_path or DEFAULT_FINAL_WORKBOOK)
+    if raw_path.resolve() == final_workbook_path.resolve():
+        raise ValueError("The CATTS source report and final workbook must be different files.")
     true_vid_df = (
         filtered_df.loc[filtered_df["IS_TRUE_VID"], [visual_id_col]]
         .rename(columns={visual_id_col: "VISUAL_ID"})
@@ -918,6 +857,8 @@ def parse_catts_raw_report(raw_report_path, lot7=None, wid3=None, output_dir=Non
     filtered_report_path = output_base / f"filtered_catts_raw_{safe_token}.xlsx"
     summary_path = output_base / f"filtered_catts_summary_{safe_token}.json"
 
+    if raw_path.resolve() == filtered_report_path.resolve():
+        raise ValueError("The CATTS source report and filtered report must be different files.")
     cleaned_df.to_excel(filtered_report_path, index=False)
     _replace_excel_sheet(final_workbook_path, CATTS_CLEANED_SHEET, cleaned_df)
     _replace_excel_sheet(final_workbook_path, VID_SHEET, true_vid_df)

@@ -1,5 +1,7 @@
 from flow import create_ioe_flow
 import argparse
+from pathlib import Path
+from tempfile import mkdtemp
 from utils.aqua_client import DEFAULT_AQUA_CREDENTIALS_PATH, DEFAULT_AQUA_OUTPUT_PATH
 from utils.ioe_workflow import (
     add_date_stamp_to_path,
@@ -12,7 +14,36 @@ from utils.ioe_workflow import (
     DEFAULT_GPU_WAFER_MAP_OUTPUT,
     DEFAULT_VID_OUTPUT,
     DEFAULT_WLA_SDHMT_OUTPUT,
+    RUN_DATE_STAMP,
 )
+
+
+def _prepare_run_outputs(output_dir, final_workbook=None, aqua_output=None, mrb_ppt_output=None):
+    explicit_paths = {
+        "final_workbook": final_workbook,
+        "aqua_output": aqua_output,
+        "mrb_ppt_output": mrb_ppt_output,
+    }
+    dated_paths = {
+        name: add_date_stamp_to_path(path) if path else None
+        for name, path in explicit_paths.items()
+    }
+    specified = [path.resolve() for path in dated_paths.values() if path is not None]
+    if len(specified) != len(set(specified)):
+        raise ValueError("Explicit workbook, AQUA, and PowerPoint outputs must use different paths.")
+    for path in dated_paths.values():
+        if path is not None and path.exists():
+            raise FileExistsError(f"Output already exists; choose a different filename: {path}")
+
+    parent = Path(output_dir)
+    parent.mkdir(parents=True, exist_ok=True)
+    run_dir = Path(mkdtemp(prefix=f"batch_{RUN_DATE_STAMP}_", dir=parent))
+    return {
+        "output_dir": str(run_dir),
+        "final_workbook": str(dated_paths["final_workbook"] or run_dir / DEFAULT_FINAL_WORKBOOK.name),
+        "aqua_output": str(dated_paths["aqua_output"] or run_dir / DEFAULT_AQUA_OUTPUT_PATH.name),
+        "mrb_ppt_output": str(dated_paths["mrb_ppt_output"]) if dated_paths["mrb_ppt_output"] else None,
+    }
 
 
 def _show_step_popup(success, title, message):
@@ -61,7 +92,7 @@ def main():
     parser.add_argument(
         "--output-dir",
         default=str(DEFAULT_OUTPUT_DIR),
-        help="Directory for filtered CATTS outputs",
+        help="Parent directory for automatically created per-batch output folders",
     )
     parser.add_argument(
         "--config-path",
@@ -75,8 +106,8 @@ def main():
     )
     parser.add_argument(
         "--final-workbook",
-        default=str(DEFAULT_FINAL_WORKBOOK),
-        help="Path to the workflow workbook, defaulting to outputs/Final.xlsx",
+        default=None,
+        help="Optional new workbook path; existing files are not overwritten",
     )
     parser.add_argument(
         "--vid-output",
@@ -95,8 +126,8 @@ def main():
     )
     parser.add_argument(
         "--aqua-output",
-        default=str(DEFAULT_AQUA_OUTPUT_PATH),
-        help="Legacy standalone Step 5 workbook path; the workflow now writes AQUA class_7820 into outputs/Final.xlsx",
+        default=None,
+        help="Optional new standalone AQUA workbook path; existing files are not overwritten",
     )
     parser.add_argument(
         "--class-vid-limit",
@@ -107,7 +138,7 @@ def main():
     parser.add_argument(
         "--mrb-ppt-output",
         default=None,
-        help="Optional output path for the Step 6 wafer test result PPT",
+        help="Optional new output path for the Step 6 PPT; existing files are not overwritten",
     )
     parser.add_argument(
         "--stop-after-step",
@@ -117,6 +148,13 @@ def main():
         help="Optionally stop the wafer workflow after Step 4, 5, or 6",
     )
     args = parser.parse_args()
+
+    try:
+        run_outputs = _prepare_run_outputs(
+            args.output_dir, args.final_workbook, args.aqua_output, args.mrb_ppt_output
+        )
+    except (FileExistsError, ValueError) as exc:
+        parser.error(str(exc))
 
     shared = {
         "ioe_wafer_map": None,
@@ -131,6 +169,7 @@ def main():
     }
 
     print("Starting Wafer Test Result Analyzer (IOE/GPU)...")
+    print(f"Batch output directory: {run_outputs['output_dir']}")
     flow = create_ioe_flow(stop_after_step=args.stop_after_step)
 
     params = {
@@ -139,17 +178,17 @@ def main():
         "gpu_map_source": args.gpu_map_source,
         "gpu_map_output": args.gpu_map_output,
         "all_maps_output": args.all_maps_output,
-        "output_dir": args.output_dir,
+        "output_dir": run_outputs["output_dir"],
         "raw_report_initial_dir": str(DEFAULT_IOE_WAFER_MAP_SOURCE.parent),
         "config_path": args.config_path,
         "query_path": args.query_path,
-        "final_workbook": str(add_date_stamp_to_path(args.final_workbook)),
+        "final_workbook": run_outputs["final_workbook"],
         "vid_output": args.vid_output,
         "wla_sdhmt_output": args.wla_sdhmt_output,
         "aqua_credentials_path": args.aqua_credentials_path,
-        "aqua_output": str(add_date_stamp_to_path(args.aqua_output)),
+        "aqua_output": run_outputs["aqua_output"],
         "class_vid_limit": args.class_vid_limit,
-        "mrb_ppt_output": args.mrb_ppt_output,
+        "mrb_ppt_output": run_outputs["mrb_ppt_output"],
         "stop_after_step": args.stop_after_step,
     }
 

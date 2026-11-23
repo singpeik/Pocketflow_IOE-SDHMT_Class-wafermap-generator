@@ -12,7 +12,7 @@ Run `python main.py` from the project directory with the approved environment ac
 
 A single-wafer input analyzes that wafer only. A multi-wafer input analyzes only that run's selected wafers. Neither mode automatically merges earlier workbooks: consolidation is a separate explicit Python API operation, described below. IOE-named Python entry points remain compatible with both die types.
 
-Output dates are added automatically. References below to `outputs/Final.xlsx` mean the logical base name; normal runs create `outputs/Final_YYYYMMDD.xlsx`. Use a unique `--final-workbook` and `--mrb-ppt-output` for each batch or retry to avoid reusing same-day defaults. Close Excel/PPT outputs before writeback and never update an active run's workbook concurrently.
+Every run creates a unique `outputs/batch_YYYYMMDD_<unique-id>/` folder for its dated workbook, AQUA workbook, PPT, and intermediate files. `--output-dir` changes the parent directory. References below to `outputs/Final.xlsx` are logical names; use the actual workbook path printed by the run. Explicit `--final-workbook`, `--aqua-output`, and `--mrb-ppt-output` paths are date-stamped and must not already exist. Close Excel/PPT outputs before writeback and never run concurrent workflows against the same explicit path.
 
 ```powershell
 python main.py --final-workbook outputs/Final_GPU_batch1.xlsx --mrb-ppt-output outputs/GPU_batch1.pptx
@@ -98,6 +98,7 @@ python main.py
 ### Step 1 Input Rules For Wafer Workflow
 
 The Step 1 popup now supports both single-wafer and multi-wafer input.
+After selecting the geometry and entering wafers, confirm the displayed IOE/GPU selection. Choose **No** to return to the same window and change it.
 
 Accepted input methods:
 - Single `Lot7_WID3`, for example `C442Y19_017`
@@ -121,11 +122,13 @@ To avoid downloading the wrong CATTS raw report, follow this exact two-step meth
 4. In CATTS, go to `Query` -> `lot to unit integration`.
 5. Input all selected wafer die indexes from the die-index report.
 6. Manually select/type `ACW` and include exactly these two operations: `852060` and `216365`.
-7. Download the CATTS raw Excel report and upload that file into the app.
+7. Download the CATTS raw report and select its `.xlsx` or `.csv` file in the app.
 
 Important:
 - If step 1 is skipped, users can miss die indexes and produce incomplete ULT/CATTS raw data.
 - If ACW operations are not explicitly set to `852060` and `216365`, the wrong report content may be downloaded.
+- The source report is read without modification. If an Excel report is damaged or incomplete, select a valid original CSV or download the report again.
+- Final-workbook sheet updates use temporary files before replacing the output. This protects the last completed update from an interrupted save, but does not make an entire multi-step run transactional. Never run two workflows against the same output workbook.
 
 ### Legacy GUI Reference
 
@@ -147,9 +150,9 @@ If a product map does **not** already exist in the local library (`all_product_m
 
 ### Current Generated Artifacts
 
-- `outputs/Final_YYYYMMDD.xlsx`: workbook containing `CATTS-cleaned`, `VID`, `WLA lots`, `VID to Wafer&WLA`, `VID to WLA`, `WLA lots SDHMT`, `AQUA class_7820`, and the Step 6 `Result Summary` tab.
-- `outputs/AQUA class_7820_YYYYMMDD.xlsx`: local AQUA evidence/cache workbook.
-- `outputs/IOE MRB map summaryYYYYMMDD.pptx` or `outputs/GPU MRB map summaryYYYYMMDD.pptx`: normal wafer-result report. Custom output names are supported.
+- `outputs/batch_YYYYMMDD_<unique-id>/Final_YYYYMMDD.xlsx`: workbook containing `CATTS-cleaned`, `VID`, `WLA lots`, `VID to Wafer&WLA`, `VID to WLA`, `WLA lots SDHMT`, `AQUA class_7820`, and the Step 6 `Result Summary` tab.
+- `outputs/batch_YYYYMMDD_<unique-id>/AQUA class_7820_YYYYMMDD.xlsx`: local AQUA evidence workbook.
+- `outputs/batch_YYYYMMDD_<unique-id>/IOE MRB map summaryYYYYMMDD.pptx` or `GPU MRB map summaryYYYYMMDD.pptx`: normal wafer-result report. Custom output names are supported.
 - Explicit consolidated runs write a separate workbook and PPT; their inputs remain unchanged. Actual unique wafer counts can differ from requested list sizes if CATTS data is absent.
 
 ### 4. Step 3 and Step 4 Workbook Enrichment
@@ -211,7 +214,7 @@ Default workflow output:
 
 How it works now:
 1. Read true VIDs from `outputs/Final.xlsx` tab `VID` in the workflow path.
-2. Reuse an existing dated AQUA cache only when its `Visual_ID` set matches the current `VID` sheet and it includes `LATO_Valid_Flag` and `Operation_Final_Latest_Flag`. Old caches without the flags are bypassed. Matching cache contents do not prove live-system freshness after new testing; fetch fresh evidence when a retest is suspected.
+2. The normal workflow uses a fresh per-batch AQUA output path and fetches new evidence. Cache reuse in other utility calls requires a matching `Visual_ID` set and both `LATO_Valid_Flag` and `Operation_Final_Latest_Flag`; matching cache contents do not prove live-system freshness after new testing.
 3. Otherwise create the AQUA HTTPS session using `utils/IntelChain.pem` as the CA bundle.
 4. Build the AQUA Class `7820` request in memory.
 5. Generate and poll the AQUA job.
@@ -267,8 +270,9 @@ Required PPT structure:
 - The consolidated failure overview on slide 2 uses the exact detailed column order: `LOT7_WID3`, `Total Die Tested`, `Test %`, `SDHMT Tested Dies`, `SDHMT Whole Fails`, `SDHMT Edge Fails`, `SDHMT IB15 FB1590-1599`, `SDHMT IB36`, `Class Tested Dies`, `Class Whole Fails`, `Class Edge Fails`, `Class IB36`, `Combined Whole Fails`, `Combined Edge Fails`. It includes only wafers with positive combined whole failures and reads the detailed quantities from the full result summary.
 - For a shorter consolidated PPT, pass `combined_maps_only=True` to keep only the SDHMT+Class map per tested wafer. Title, failure overview tables and detailed summaries remain; links are redirected to the retained combined maps. Existing source presentations are preserved when converting to a new output file.
 - Reports with more than 15 wafer rows include the detailed failure-only table immediately after the title, sorted by combined whole failures descending. Its exact 14-column layout is listed above. Small normal runs use the regular summary page after the title instead of adding an extra failure overview. Detailed summary pages and complete Excel rows remain available.
+- When more than 50 wafers are selected, the workflow plots maps only for wafers with `Test % > 0`. With 50 or fewer selected wafers, normal plotting is unchanged. All available wafer rows remain in the Excel `Result Summary`; existing PPT summary-table filtering is unchanged.
 - For consolidated reports, `consolidate_final_workbooks([...], new_output_path)` merges finalized workbooks without changing the inputs, removes stale source summary tabs, records source filenames, and keeps the later workbook's row for duplicate dies on the same wafer. `generate_ioe_mrb_summary_ppt(..., tested_wafers_only=True)` then keeps all wafers in Excel but omits zero-test wafers from the entire PPT, including detail maps. Tested wafers without interest failures remain included and summaries paginate rather than dropping them. Never consolidate a workbook while another run is still writing it.
-- Summary slides hold up to 15 wafer rows. If the full list fits, keep every wafer. On overflow, first omit zero-Test-% rows; only if still too long, omit wafers with no interest-bin failure and display `Only wafers with interest-bin failures are shown in this table.` If the failing-wafer list still exceeds 15 rows, continue it across summary slides without dropping any failures. The Excel summary and all per-wafer detail slides always remain complete.
+- Summary slides hold up to 15 wafer rows. If the full list fits, keep every wafer. On overflow, first omit zero-Test-% rows; only if still too long, omit wafers with no interest-bin failure and display `Only wafers with interest-bin failures are shown in this table.` If the failing-wafer list still exceeds 15 rows, continue it across summary slides without dropping any failures. The Excel summary remains complete; map slides follow the selection rules above.
 - The final workbook also contains a `Result Summary` tab with one row per wafer and the full result breakdown. It is an Excel table with filter/sort dropdowns, a frozen header and wafer-ID column, numeric `0.0%` formatting, and the same red/orange failure highlighting as the PPT. It includes the coverage columns, per-test and combined whole/edge counts, and all IB15/IB36 category counts. Reruns replace only this summary tab; other workbook sheets remain intact. Close the workbook in Excel before reporting so the atomic save can replace it safely.
 - The summary table includes `Wafer Map Dies`, `Total Die Tested`, and `Test %` for each wafer. `Total Die Tested` counts unique dies with an eligible SDHMT or Class result once; `Test % = Total Die Tested / unique active positions in the selected wafer map`. Percentages use one decimal place. The GPU reference currently supplies a denominator of 2,763, not the historical fixed 2,400.
 - First slide must be the summary/title slide.

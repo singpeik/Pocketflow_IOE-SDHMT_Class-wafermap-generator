@@ -1081,7 +1081,7 @@ def retain_combined_map_slides(prs):
     return len(removed)
 
 
-def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_path='IOE MRB map summary.pptx', output_dir='.', tested_wafers_only=False, combined_maps_only=False):
+def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_path='IOE MRB map summary.pptx', output_dir='.', tested_wafers_only=False, combined_maps_only=False, selected_wafer_count=None):
     final_workbook = Path(final_workbook_path)
     ioe_map = Path(ioe_map_path)
     output_ppt = add_date_stamp_to_path(output_ppt_path, separator='')
@@ -1121,9 +1121,12 @@ def generate_ioe_mrb_summary_ppt(final_workbook_path, ioe_map_path, output_ppt_p
     summary_df = summary_df[coverage_columns + detail_columns]
     summaries_by_wafer = {row['LOT7_WID3']: row for row in summary_rows}
     total_wafer_count = len(wafer_groups)
-    if tested_wafers_only:
+    if tested_wafers_only or max(total_wafer_count, selected_wafer_count or 0) > 50:
         wafer_groups = [(wafer, frame) for wafer, frame in wafer_groups
-                        if summaries_by_wafer[wafer]['Total Die Tested'] > 0]
+                        if summaries_by_wafer[wafer]['Test %'] > 0]
+        excluded_count = total_wafer_count - len(wafer_groups)
+        if excluded_count:
+            print(f'Skipping maps for {excluded_count} wafer(s) with Test % = 0.', flush=True)
 
     import datetime
     today_str = datetime.date.today().strftime('%m/%d/%Y')
